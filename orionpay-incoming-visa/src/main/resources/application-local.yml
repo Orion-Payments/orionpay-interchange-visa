@@ -1,5 +1,5 @@
 server:
-  port: 8080
+  port: 8097
 
 
 spring:
@@ -27,7 +27,7 @@ spring:
       initialize-schema: always # Cria as tabelas padrao do Spring Batch
       table-prefix: visa_interchange.BATCH_
     job:
-      enabled: false
+      enabled: true # Alterado para true para rodar na inicialização
 
 
   flyway:
@@ -39,3 +39,24 @@ spring:
 visa:
   sftp:
     local-dir: file:data/inbox
+
+orionpay:
+  interchange:
+    visa:
+      baseii:
+        line-length: 168
+        acquirer-id: "YOUR_ACQUIRER_ID" # Replace with your actual acquirer ID
+        output-directory: "outbox" # Directory where the generated Base II files will be stored
+        cut-off-hour: 22 # Hour for the cut-off window (e.g., 22 for 10 PM)
+        cut-off-minute: 0 # Minute for the cut-off window (e.g., 0 for :00)
+      scheduler:
+        cron-expression: "0 * * * * ?" # Runs every minute
+
+logging:
+  level:
+    root: INFO
+    #org.springframework.batch: DEBUG
+    #org.springframework.jdbc: DEBUG
+    #org.hibernate.SQL: DEBUG
+    #org.postgresql.jdbc: DEBUG
+    orionpay.interchange.visa: INFO
