@@ -15,7 +15,17 @@ import java.time.LocalDateTime;
 import java.util.Optional;
 
 /**
- * Domain Service que coordena a conciliação financeira entre a Visa e as Autorizações Internas.
+ * Concilia a liquidação da Visa (TC 50) com a venda da OrionPay (FIN-15, ADR 0004 do merchant-service).
+ * Chave: RRN + código de autorização. O resultado decide se o dinheiro é liberado ao lojista: o settlement-service só
+ * paga parcela de venda com liquidação MATCHED.
+ * <ul>
+ *   <li>sem venda correspondente → UNMATCHED_VISA;</li>
+ *   <li>venda que não está aprovada (ex.: estornada) → DISPUTED;</li>
+ *   <li>valor diferente → DISPUTED;</li>
+ *   <li>venda que já tem outra liquidação MATCHED → DISPUTED (duplicada);</li>
+ *   <li>caso contrário → MATCHED.</li>
+ * </ul>
+ * Fora UNMATCHED_VISA, o id da venda fica gravado na liquidação para a análise da divergência.
  */
 @RequiredArgsConstructor
 public class FinancialReconciliationService {
@@ -31,57 +41,46 @@ public class FinancialReconciliationService {
         String rrn = settlement.getRrnNumber();
         String authCode = settlement.getAuthCode();
 
-        // 1. Regra de Negócio: Não conciliar sem chaves
-        if (rrn == null || rrn.isBlank() || authCode == null || authCode.isBlank()) {
-            log.warn("Tentativa de conciliação sem RRN ou AuthCode. Settlement ID: {}", settlement.getId());
-            return settlement; // Mantém PENDING
-        }
-
-        // 2. Busca na Porta Externa (Pode ser API de outro microsserviço ou BD Interno)
-        Optional<InternalTransaction> internalTxOpt = internalTransactionPort.findByRrnAndAuthCode(rrn, authCode);
-
         ReconciliationStatus newStatus;
-        String historyReason;
-
-        if (internalTxOpt.isEmpty()) {
-            // Regra: Venda liquidada pela Visa, mas desconhecida internamente.
+        String reason;
+        if (rrn == null || rrn.isBlank() || authCode == null || authCode.isBlank()) {
             newStatus = ReconciliationStatus.UNMATCHED_VISA;
-            historyReason = "Transação não encontrada na base de autorização interna.";
+            reason = "Liquidação sem RRN ou código de autorização.";
         } else {
-            InternalTransaction internalTx = internalTxOpt.get();
-            
-            // Regra: Compara o valor bruto da liquidação (Gross) com o valor autorizado.
-            if (settlement.getGrossAmount().value().compareTo(internalTx.getAuthorizedAmount().value()) == 0) {
-                newStatus = ReconciliationStatus.MATCHED;
-                historyReason = "Valores coincidem com a transação interna autorizada.";
+            Optional<InternalTransaction> internal = internalTransactionPort.findByRrnAndAuthCode(rrn, authCode);
+            if (internal.isEmpty()) {
+                newStatus = ReconciliationStatus.UNMATCHED_VISA;
+                reason = "Venda não encontrada na OrionPay (RRN " + rrn + ", autorização " + authCode + ").";
             } else {
-                // Regra: O valor liquidado é diferente do autorizado.
-                newStatus = ReconciliationStatus.DISPUTED;
-                historyReason = String.format("Divergência de valor. Visa: %s, Interno: %s", 
-                        settlement.getGrossAmount().value(), internalTx.getAuthorizedAmount().value());
+                InternalTransaction sale = internal.get();
+                settlement.setTransactionIdOrionpay(sale.getTransactionId());
+                if (!"APPROVED".equals(sale.getStatus())) {
+                    newStatus = ReconciliationStatus.DISPUTED;
+                    reason = "Venda liquidada pela Visa, mas está " + sale.getStatus() + " na OrionPay.";
+                } else if (settlement.getGrossAmount().value().compareTo(sale.getAuthorizedAmount().value()) != 0) {
+                    newStatus = ReconciliationStatus.DISPUTED;
+                    reason = String.format("Divergência de valor. Visa: %s, OrionPay: %s",
+                            settlement.getGrossAmount().value(), sale.getAuthorizedAmount().value());
+                } else if (settlementRepositoryPort.existsMatchedForTransaction(sale.getTransactionId(), settlement.getId())) {
+                    newStatus = ReconciliationStatus.DISPUTED;
+                    reason = "Liquidação duplicada: a venda já tem outra liquidação conciliada.";
+                } else {
+                    newStatus = ReconciliationStatus.MATCHED;
+                    reason = "Valor e venda conferem.";
+                }
             }
         }
 
-        // 3. Aplica a mudança de estado e salva
-        if (oldStatus != newStatus) {
-            settlement.changeReconciliationStatus(newStatus);
-            VisaSettlementMaster savedSettlement = settlementRepositoryPort.save(settlement);
-
-            // 4. Cria o histórico de auditoria do Caixa
-            VisaReconciliationHistory history = VisaReconciliationHistory.builder()
-                    .settlementMasterId(savedSettlement.getId())
-                    .oldStatus(oldStatus)
-                    .newStatus(newStatus)
-                    .reason(historyReason)
-                    .changedAt(LocalDateTime.now())
-                    .build();
-            reconciliationHistoryPort.save(history);
-
-            log.info("Conciliação finalizada para Settlement ID {}. De {} para {}", 
-                    savedSettlement.getId(), oldStatus, newStatus);
-            return savedSettlement;
-        }
-
-        return settlement;
+        settlement.changeReconciliationStatus(newStatus);
+        VisaSettlementMaster saved = settlementRepositoryPort.save(settlement);
+        reconciliationHistoryPort.save(VisaReconciliationHistory.builder()
+                .settlementMasterId(saved.getId())
+                .oldStatus(oldStatus)
+                .newStatus(newStatus)
+                .reason(reason)
+                .changedAt(LocalDateTime.now())
+                .build());
+        log.info("Conciliação da liquidação {} (RRN {}): {} -> {}. {}", saved.getId(), rrn, oldStatus, newStatus, reason);
+        return saved;
     }
 }

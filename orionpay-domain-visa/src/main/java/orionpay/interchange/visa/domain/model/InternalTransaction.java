@@ -7,16 +7,16 @@ import lombok.NoArgsConstructor;
 import orionpay.interchange.visa.domain.vo.MoneyAmount;
 
 /**
- * Representa a transação interna da OrionPay (autorizada pelo Merchant Service).
- * Pode vir de outra tabela ou de outro microserviço via API.
+ * A venda da OrionPay (core.transaction, gravada pelo merchant-service) que a liquidação da Visa deve casar.
  */
 @Getter
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
 public class InternalTransaction {
+    private String transactionId;
     private String rrn;
     private String authCode;
     private MoneyAmount authorizedAmount;
-    private String status; // Ex: AUTHORIZED, CAPTURED
+    private String status; // status em core.transaction (APPROVED, REVERSED, ...)
 }

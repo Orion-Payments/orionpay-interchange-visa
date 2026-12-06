@@ -6,4 +6,6 @@ import orionpay.interchange.visa.infrastructure.adapters.output.persistence.enti
 
 @Repository
 public interface VisaFileControlJpaRepository extends JpaRepository<VisaFileControlEntity, Long> {
+
+    boolean existsByFileNameAndStatusName(String fileName, String statusName);
 }

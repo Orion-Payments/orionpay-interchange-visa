@@ -26,7 +26,8 @@ public class VisaSettlementMasterEntity {
     @Column(name = "file_control_id")
     private Long fileControlId;
 
-    @Column(name = "transaction_id_orionpay", nullable = false, length = 50)
+    // FIN-15: nulo até a conciliação casar a liquidação com a venda (core.transaction.id)
+    @Column(name = "transaction_id_orionpay", length = 50)
     private String transactionIdOrionpay;
 
     @Column(name = "card_bin", nullable = false, length = 8)
@@ -70,6 +71,11 @@ public class VisaSettlementMasterEntity {
 
     @Column(name = "settlement_flag", length = 1)
     private String settlementFlag;
+
+    // FIN-15: a coluna existia e nunca era gravada; o settlement-service libera a parcela só com MATCHED (ADR 0004)
+    @Enumerated(EnumType.STRING)
+    @Column(name = "reconciliation_status", length = 20)
+    private orionpay.interchange.visa.domain.vo.ReconciliationStatus reconciliationStatus;
 
     @PrePersist
     protected void onPersist() {

@@ -24,6 +24,11 @@ public class VisaFileControlRepositoryAdapter implements VisaFileControlReposito
     }
 
     @Override
+    public boolean existsCompletedByFileName(String fileName) {
+        return jpaRepository.existsByFileNameAndStatusName(fileName, "COMPLETED");
+    }
+
+    @Override
     public Optional<VisaFileControl> findById(Long id) {
         return jpaRepository.findById(id).map(mapper::toDomain);
     }

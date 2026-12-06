@@ -18,7 +18,6 @@ public interface VisaSettlementMasterMapper {
     @Mapping(target = "amountInterchange", source = "interchangeFee", qualifiedByName = "unwrapAmount")
     @Mapping(target = "auditUuid", source = "auditUuid", qualifiedByName = "unwrapCorrelationId")
     @Mapping(target = "merchantIdVisa", ignore = true)
-    @Mapping(target = "transactionDate", ignore = true)
     @Mapping(target = "createdAt", ignore = true)
     @Mapping(target = "settlementFlag", ignore = true)
     VisaSettlementMasterEntity toEntity(VisaSettlementMaster domain);
