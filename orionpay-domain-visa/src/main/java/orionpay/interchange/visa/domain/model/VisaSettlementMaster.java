@@ -27,7 +27,10 @@ public class VisaSettlementMaster {
     private final MoneyAmount grossAmount;
     private final MoneyAmount interchangeFee;
     private final LocalDate settlementDate;
+    @Setter
     private ReconciliationStatus reconciliationStatus;
+    @Setter
+    private LocalDate transactionDate;
 
     // Novos campos de enriquecimento TC50
     private final String usageCode;

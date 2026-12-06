@@ -26,6 +26,12 @@ public class VisaJobListener implements JobExecutionListener {
     public void beforeJob(JobExecution jobExecution) {
         String fileName = jobExecution.getJobParameters().getString("fileName");
         log.info("--- [VisaJobListener] Inicializando Job para o arquivo: {} ---", fileName);
+        // FIN-15: o Camel move o arquivo para .processing/.done, então o controle guarda só o nome. Arquivo já
+        // concluído não é reprocessado: a mesma liquidação entraria duas vezes.
+        String baseName = java.nio.file.Path.of(fileName).getFileName().toString();
+        if (fileControlRepositoryPort.existsCompletedByFileName(baseName)) {
+            throw new IllegalStateException("Arquivo de liquidação já processado: " + baseName);
+        }
         
         visaProcessContext.setFileName(fileName);
         
@@ -35,7 +41,7 @@ public class VisaJobListener implements JobExecutionListener {
         // 1. Criar Registo de Ficheiro com Status PROCESSING
         VisaFileControl fileControl = VisaFileControl.builder()
                 .auditUuid(new CorrelationId(generatedCorrelationId))
-                .fileName(fileName)
+                .fileName(baseName)
                 .fileTypeIndicator("TC50") // Fixo para liquidação (ou dinâmico se ler de cabeçalho)
                 .sourceBin("000000") // Se não lermos do FileHeader, mockamos o sourceBin temporariamente
                 .transmissionDate(LocalDate.now())

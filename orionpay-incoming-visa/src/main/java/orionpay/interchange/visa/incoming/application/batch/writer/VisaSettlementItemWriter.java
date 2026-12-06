@@ -2,30 +2,24 @@ package orionpay.interchange.visa.incoming.application.batch.writer;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import orionpay.interchange.visa.domain.usecase.ProcessVisaSettlementUseCase;
+import orionpay.interchange.visa.incoming.application.dto.SettlementLine;
 import org.springframework.batch.item.Chunk;
 import org.springframework.batch.item.ItemWriter;
 import org.springframework.stereotype.Component;
-import orionpay.interchange.visa.domain.model.VisaSettlementMaster;
-import orionpay.interchange.visa.domain.usecase.ProcessVisaSettlementUseCase;
 
 @Slf4j
 @Component
 @RequiredArgsConstructor
-public class VisaSettlementItemWriter implements ItemWriter<VisaSettlementMaster> {
+public class VisaSettlementItemWriter implements ItemWriter<SettlementLine> {
 
     private final ProcessVisaSettlementUseCase processVisaSettlementUseCase;
 
     @Override
-    public void write(Chunk<? extends VisaSettlementMaster> chunk) throws Exception {
-        log.info("Iniciando escrita de um bloco com {} transações.", chunk.size());
-
-        // Itera sobre o bloco de itens e chama o caso de uso para cada um
-        // A transação do chunk garante que ou todos são salvos, ou nenhum é.
-        for (VisaSettlementMaster settlement : chunk.getItems()) {
-            // A linha bruta (rawLine) pode ser adicionada ao objeto de domínio se necessário para o use case
-            processVisaSettlementUseCase.execute(settlement, "rawLine_placeholder");
+    public void write(Chunk<? extends SettlementLine> chunk) {
+        for (SettlementLine line : chunk.getItems()) {
+            processVisaSettlementUseCase.execute(line.settlement(), line.rawLine());
         }
-
-        log.info("Bloco de {} transações persistido com sucesso.", chunk.size());
+        log.info("Liquidação: {} registros TC 50 gravados.", chunk.size());
     }
 }
