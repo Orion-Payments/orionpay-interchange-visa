@@ -25,7 +25,7 @@ spring:
       initialize-schema: always # Cria as tabelas padrao do Spring Batch
       table-prefix: visa_interchange.BATCH_
     job:
-      enabled: true # Habilita a execução de Jobs (necessário para o JobLauncher)
+      enabled: false # Nenhum job na subida: compensação no corte (ClearingRunner) e liquidação pela pasta de entrada (Camel)
 
 
   flyway:
@@ -39,3 +39,12 @@ visa:
     local-dir: ${VISA_INBOX_DIR:file:data/inbox}
     file-pattern: ${VISA_FILE_PATTERN:*.txt}
     polling-delay: ${VISA_POLLING_DELAY:10000}
+
+orionpay:
+  interchange:
+    visa:
+      baseii:
+        acquirer-id: ${VISA_ACQUIRER_ID:ORIONPAY01}
+        output-directory: ${VISA_OUTBOX_DIR:outbox} # compensação gerada (layout: gateway-visa/tools/base2/LAYOUT.md)
+      clearing:
+        cron: ${VISA_CLEARING_CRON:0 0 22 * * *} # corte do dia; "-" desliga (FIN-14)

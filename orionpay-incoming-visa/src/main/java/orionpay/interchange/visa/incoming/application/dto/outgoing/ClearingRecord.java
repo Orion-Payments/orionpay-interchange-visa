@@ -1,10 +1,12 @@
 package orionpay.interchange.visa.incoming.application.dto.outgoing;
 
+import java.math.BigDecimal;
+import java.util.UUID;
+
 /**
- * DTO para transportar os dados entre o Processor e o Writer do Job de Clearing.
- *
- * @param transactionId ID da transação original (como String, pois é um UUID) para permitir a atualização de status.
- * @param formattedLine Linha formatada no padrão posicional para ser escrita no arquivo.
+ * Uma venda pronta para o arquivo de compensação: a linha posicional (TC 05) e os dados que ficam registrados em
+ * visa_interchange.visa_clearing_sent.
  */
-public record ClearingRecord(String transactionId, String formattedLine) {
+public record ClearingRecord(UUID transactionId, String rrn, String authorizationCode, BigDecimal amount,
+                             long amountCents, String formattedLine) {
 }
