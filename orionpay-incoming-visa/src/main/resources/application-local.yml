@@ -27,7 +27,7 @@ spring:
       initialize-schema: always # Cria as tabelas padrao do Spring Batch
       table-prefix: visa_interchange.BATCH_
     job:
-      enabled: true # Alterado para true para rodar na inicialização
+      enabled: false # Nenhum job na subida: compensação no corte ou por POST /jobs/launch/outgoing-clearing
 
 
   flyway:
@@ -45,12 +45,10 @@ orionpay:
     visa:
       baseii:
         line-length: 168
-        acquirer-id: "YOUR_ACQUIRER_ID" # Replace with your actual acquirer ID
-        output-directory: "outbox" # Directory where the generated Base II files will be stored
-        cut-off-hour: 22 # Hour for the cut-off window (e.g., 22 for 10 PM)
-        cut-off-minute: 0 # Minute for the cut-off window (e.g., 0 for :00)
-      scheduler:
-        cron-expression: "0 * * * * ?" # Runs every minute
+        acquirer-id: "ORIONPAY01"
+        output-directory: "outbox" # compensação gerada (layout: gateway-visa/tools/base2/LAYOUT.md)
+      clearing:
+        cron: "0 0 22 * * *" # corte do dia (FIN-14); no teste ponta a ponta use POST /jobs/launch/outgoing-clearing
 
 logging:
   level:
