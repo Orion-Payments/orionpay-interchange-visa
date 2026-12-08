@@ -43,7 +43,9 @@ public class OutgoingReaderConfig {
                             rs.getString("merchant_name"),
                             rs.getString("merchant_city"),
                             rs.getString("merchant_state"),
-                            rs.getString("merchant_zip"));
+                            rs.getString("merchant_zip"),
+                            rs.getString("terminal_id"),
+                            rs.getString("merchant_document"));
                 })
                 .pageSize(1000)
                 .saveState(false)
@@ -59,6 +61,8 @@ public class OutgoingReaderConfig {
                        COALESCE((SELECT max(s.total_installments) FROM ops.settlement_entry s WHERE s.transaction_id = t.id), 1)
                            AS installments,
                        t.source_entry_mode,
+                       COALESCE(t.terminal_serial_number, t.source_terminal_sn) AS terminal_id,
+                       (SELECT m.document FROM core.merchant m WHERE m.id = t.merchant_id) AS merchant_document,
                        (SELECT m.legal_name FROM core.merchant m WHERE m.id = t.merchant_id) AS merchant_name,
                        (SELECT a.city FROM core.merchant_address a WHERE a.merchant_id = t.merchant_id
                          ORDER BY a.is_main_address DESC NULLS LAST LIMIT 1) AS merchant_city,

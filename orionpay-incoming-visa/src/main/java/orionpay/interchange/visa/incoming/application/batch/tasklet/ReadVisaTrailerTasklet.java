@@ -79,19 +79,16 @@ public class ReadVisaTrailerTasklet implements Tasklet {
                 .build();
         auditLogBaseRepositoryPort.save(auditLog);
 
-        // Extraindo dados do Trailer (TCR92)
-        // Manual VSS genérico:
-        // Posições 45-56: Total Destination Amount (com 2 casas decimais implícitas)
-        // Posições 57-64: Total Record Count (monetários + não monetários)
+        // Extraindo dados do Trailer (TC 92)
         try {
-            // Base II (LAYOUT.md): 14-28 soma dos brutos dos TC 50 (centavos), 29-40 quantidade de TC 50
-            if (lastLine.length() < 40) {
-                throw new IllegalStateException("Linha 92 incompleta para validar totais (mínimo 40 caracteres).");
+            // Base II (LAYOUT.md): 31-42 quantidade de transações monetárias (TC 50), 102-116 soma dos valores (centavos)
+            if (lastLine.length() < 116) {
+                throw new IllegalStateException("Linha 92 incompleta para validar totais (mínimo 116 caracteres).");
             }
-            String totalAmountStr = lastLine.substring(13, 28).trim();
+            String totalAmountStr = lastLine.substring(101, 116).trim();
             BigDecimal expectedAmount = new BigDecimal(totalAmountStr).divide(new BigDecimal(100));
 
-            String totalCountStr = lastLine.substring(28, 40).trim();
+            String totalCountStr = lastLine.substring(30, 42).trim();
             Integer expectedCount = Integer.parseInt(totalCountStr);
 
             checkVss110(vssLines, tc50Count, tc50Gross, tc50Interchange);
@@ -130,6 +127,8 @@ public class ReadVisaTrailerTasklet implements Tasklet {
     /**
      * Resumo de liquidação (TC 46, VSS-110): quantidade, bruto, intercâmbio e líquido precisam bater com a soma dos TC 50.
      * É o valor que a Visa paga à adquirente; divergência aqui significa que o detalhe e o pagamento não conferem.
+     * Cada resumo tem o TCR 0 (cabeçalho do relatório: 61-63 número do relatório, "110") seguido do TCR 1 com os valores
+     * (5-13 quantidade, 14-28 bruto, 29-43 intercâmbio, 44-58 líquido, 59 sinal); layout em LAYOUT.md.
      */
     static void checkVss110(java.util.List<String> vssLines, long count, long gross, long interchange) {
         if (vssLines.isEmpty()) {
@@ -139,14 +138,26 @@ public class ReadVisaTrailerTasklet implements Tasklet {
         long vssGross = 0;
         long vssInterchange = 0;
         long vssNet = 0;
+        boolean expectingAmounts = false;
         for (String l : vssLines) {
-            if (l.length() < 83 || !"VSS-110".equals(l.substring(10, 17))) {
+            char tcr = l.length() > 3 ? l.charAt(3) : ' ';
+            if (tcr == '0') {
+                if (expectingAmounts || l.length() < 63 || !"110".equals(l.substring(60, 63))) {
+                    throw new IllegalStateException("Cabeçalho TC 46 fora do layout VSS-110: " + l.trim());
+                }
+                expectingAmounts = true;
+            } else if (tcr == '1' && expectingAmounts && l.length() >= 59) {
+                vssCount += Long.parseLong(l.substring(4, 13));
+                vssGross += Long.parseLong(l.substring(13, 28));
+                vssInterchange += Long.parseLong(l.substring(28, 43));
+                vssNet += Long.parseLong(l.substring(43, 58)) * ("D".equals(l.substring(58, 59)) ? -1 : 1);
+                expectingAmounts = false;
+            } else {
                 throw new IllegalStateException("Registro TC 46 fora do layout VSS-110: " + l.trim());
             }
-            vssCount += Long.parseLong(l.substring(28, 37));
-            vssGross += Long.parseLong(l.substring(37, 52));
-            vssInterchange += Long.parseLong(l.substring(52, 67));
-            vssNet += Long.parseLong(l.substring(67, 82)) * ("D".equals(l.substring(82, 83)) ? -1 : 1);
+        }
+        if (expectingAmounts) {
+            throw new IllegalStateException("Resumo TC 46 (VSS-110) sem o TCR 1 com os valores.");
         }
         if (vssCount != count || vssGross != gross || vssInterchange != interchange || vssNet != gross - interchange) {
             throw new IllegalStateException(String.format(

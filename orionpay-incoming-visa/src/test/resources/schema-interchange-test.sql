@@ -1337,13 +1337,17 @@ CREATE TABLE core.transaction (
     status varchar(30) NOT NULL,
     merchant_id uuid NOT NULL,
     created_at timestamp NOT NULL,
-    source_entry_mode varchar(20)
+    source_entry_mode varchar(20),
+    source_terminal_sn varchar(50),
+    terminal_serial_number varchar(255)
 );
 
--- Estabelecimento (TC 05 TCR 0: nome, cidade, CEP e UF; layout em gateway-visa/tools/base2/LAYOUT.md)
+-- Estabelecimento (TC 05: nome, cidade, CEP e UF no TCR 0; CNPJ no TCR 1 e no TCR 2 BRA; layout em
+-- gateway-visa/tools/base2/LAYOUT.md)
 CREATE TABLE core.merchant (
     id uuid PRIMARY KEY,
-    legal_name varchar(255)
+    legal_name varchar(255),
+    document varchar(20)
 );
 
 CREATE TABLE core.merchant_address (

@@ -26,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * FIN-15 (ADR 0004 do merchant-service): a liquidação da Visa (layout Base II em gateway-visa/tools/base2/LAYOUT.md:
- * TC 50 por venda, TC 46 VSS-110 com o líquido do dia) casa com a venda real pelo ARN que a OrionPay mandou na
+ * TC 50 por venda, TC 46 VSS-110 com cabeçalho e valores do dia, TC 92 nas posições oficiais) casa com a venda real pelo ARN que a OrionPay mandou na
  * compensação (visa_clearing_sent). Valor igual: MATCHED com o id da venda; valor diferente ou liquidação repetida:
  * DISPUTED; ARN desconhecido: UNMATCHED_VISA. Trailer ou resumo VSS-110 que não confere não concilia nada.
  */
@@ -116,8 +116,8 @@ class LiquidacaoJobTest extends InterchangePostgresTest {
         List<String> linhas = new ArrayList<>();
         linhas.add(cabecalho());
         linhas.addAll(detalhes);
-        linhas.add(vss110(1, 5000, 60));
-        linhas.add(trailer(9999, 2, 3)); // trailer diz 2 liquidações / R$ 99,99; o arquivo tem 1 / R$ 50,00
+        linhas.addAll(vss110(1, 5000, 60));
+        linhas.add(trailer(9999, 2, 5)); // trailer diz 2 liquidações / R$ 99,99; o arquivo tem 1 / R$ 50,00
         Path arquivo = INBOX.getParent().resolve("visa_settlement_20261205_c.txt");
         Files.write(arquivo, linhas);
 
@@ -131,8 +131,8 @@ class LiquidacaoJobTest extends InterchangePostgresTest {
         List<String> linhas = new ArrayList<>();
         linhas.add(cabecalho());
         linhas.add(tc50(arn(30), "V1W2X3", 5000, 60));
-        linhas.add(vss110(1, 5000, 10)); // VSS-110 diz intercâmbio de R$ 0,10 (líquido R$ 49,90); o TC 50 diz R$ 0,60
-        linhas.add(trailer(5000, 1, 2));
+        linhas.addAll(vss110(1, 5000, 10)); // VSS-110 diz intercâmbio de R$ 0,10 (líquido R$ 49,90); o TC 50 diz R$ 0,60
+        linhas.add(trailer(5000, 1, 5));
         Path arquivo = INBOX.getParent().resolve("visa_settlement_20261205_d.txt");
         Files.write(arquivo, linhas);
 
@@ -170,13 +170,21 @@ class LiquidacaoJobTest extends InterchangePostgresTest {
                 + num(intercambioCentavos, 12) + autorizacao + "1205" + "20261206" + "1" + "00");
     }
 
-    private static String vss110(long quantidade, long brutoCentavos, long intercambioCentavos) {
-        return linha("46" + "0" + "0" + "498765" + "VSS-110" + "20261206" + "986" + num(quantidade, 9)
-                + num(brutoCentavos, 15) + num(intercambioCentavos, 15) + num(brutoCentavos - intercambioCentavos, 15) + "C");
+    /** TC 46: TCR 0 (cabeçalho do relatório VSS-110, liquidação em 06/12/2026 = 2026340) + TCR 1 (valores). */
+    private static List<String> vss110(long quantidade, long brutoCentavos, long intercambioCentavos) {
+        String tcr0 = linha("46" + "0" + "0" + "498765" + "400000" + "0000498765" + "001" + "2026340" + " " + " ".repeat(7)
+                + " ".repeat(14) + "V" + "2" + "110" + "  " + " ".repeat(10) + " ".repeat(15) + " " + " "
+                + " ".repeat(18) + " ".repeat(18) + " " + " ".repeat(10) + " " + " ".repeat(4) + "986" + "986" + "986");
+        String tcr1 = linha("46" + "0" + "1" + num(quantidade, 9) + num(brutoCentavos, 15) + num(intercambioCentavos, 15)
+                + num(brutoCentavos - intercambioCentavos, 15) + "C");
+        return List.of(tcr0, tcr1);
     }
 
+    /** TC 92: 31-42 quantidade de liquidações, 102-116 soma dos brutos (posições oficiais do trailer). */
     private static String trailer(long totalCentavos, long quantidade, long registros) {
-        return linha("92" + "400000" + "26339" + num(totalCentavos, 15) + num(quantidade, 12) + "000001" + num(registros, 12));
+        return linha("92" + "0" + "0" + "400000" + "26339" + num(0, 15) + num(quantidade, 12) + "000001"
+                + num(registros, 12) + num(0, 6) + " ".repeat(8) + num(quantidade + 2, 9) + num(0, 18)
+                + num(totalCentavos, 15) + num(0, 45));
     }
 
     private static String num(long v, int tamanho) {
@@ -193,8 +201,8 @@ class LiquidacaoJobTest extends InterchangePostgresTest {
         List<String> linhas = new ArrayList<>();
         linhas.add(cabecalho());
         linhas.addAll(detalhes);
-        linhas.add(vss110(detalhes.size(), bruto, intercambio));
-        linhas.add(trailer(bruto, detalhes.size(), detalhes.size() + 1));
+        linhas.addAll(vss110(detalhes.size(), bruto, intercambio));
+        linhas.add(trailer(bruto, detalhes.size(), detalhes.size() + 4));
         Path arquivo = INBOX.getParent().resolve(nome); // fora da pasta observada pelo Camel: o teste dispara o job
         Files.write(arquivo, linhas);
         return arquivo;

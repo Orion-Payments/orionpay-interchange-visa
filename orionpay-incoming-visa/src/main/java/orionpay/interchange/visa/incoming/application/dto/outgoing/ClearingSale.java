@@ -7,6 +7,9 @@ import java.util.UUID;
 /**
  * Venda aprovada lida de core.transaction (tabela do merchant-service, só leitura) para entrar na compensação, com o
  * estabelecimento (core.merchant e core.merchant_address) que vai no TC 05.
+ *
+ * @param terminalId       terminal como foi na autorização (DE 41: as 8 primeiras posições do serial)
+ * @param merchantDocument CNPJ do lojista (Card Acceptor ID do TCR 1 e Merchant Tax ID do TCR 2 BRA)
  */
 public record ClearingSale(
         UUID id,
@@ -22,5 +25,7 @@ public record ClearingSale(
         String merchantName,
         String merchantCity,
         String merchantState,
-        String merchantZip) {
+        String merchantZip,
+        String terminalId,
+        String merchantDocument) {
 }

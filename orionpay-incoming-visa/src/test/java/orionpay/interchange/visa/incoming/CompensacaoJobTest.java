@@ -26,8 +26,8 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Compensação no layout do Base II (TC 90, TC 05 com TCR 0 e TCR 1, TC 91, TC 92), posições de fonte pública
- * (gateway-visa/tools/base2/LAYOUT.md). Cada venda leva um ARN de 23 dígitos, gravado em visa_clearing_sent: é por ele
+ * Compensação no layout do Base II (TC 90, TC 05 com TCR 0, 1, 2 BRA e 5, TC 91, TC 92), conferido com um sistema
+ * certificado (gateway-visa/tools/base2/LAYOUT.md). Cada venda leva um ARN de 23 dígitos, gravado em visa_clearing_sent: é por ele
  * que a liquidação da Visa volta. FIN-14: um gerador só, lendo core.transaction, sem alterar a venda.
  */
 class CompensacaoJobTest extends InterchangePostgresTest {
@@ -45,7 +45,7 @@ class CompensacaoJobTest extends InterchangePostgresTest {
             for (Path p : arquivos.toList()) Files.delete(p);
         }
         lojista = UUID.randomUUID();
-        jdbc.update("INSERT INTO core.merchant (id, legal_name) VALUES (?, 'Atacado Orion LTDA')", lojista);
+        jdbc.update("INSERT INTO core.merchant (id, legal_name, document) VALUES (?, 'Atacado Orion LTDA', '12.345.678/0001-95')", lojista);
         jdbc.update("INSERT INTO core.merchant_address (id, merchant_id, city, state, zip_code, is_main_address) VALUES (?, ?, 'São Paulo', 'SP', '01310100', true)",
                 UUID.randomUUID(), lojista);
     }
@@ -66,8 +66,8 @@ class CompensacaoJobTest extends InterchangePostgresTest {
         assertThat(arquivos).hasSize(1);
         assertThat(arquivos.get(0).getFileName().toString()).matches("visa_clearing_\\d{8}_\\d{6,}\\.txt");
         List<String> linhas = Files.readAllLines(arquivos.get(0));
-        // cabeçalho + 2 vendas x (TCR 0 + TCR 1) + TC 91 + TC 92
-        assertThat(linhas).hasSize(7).allSatisfy(l -> assertThat(l).hasSize(168));
+        // cabeçalho + 2 vendas x (TCR 0, 1, 2 BRA e 5) + TC 91 + TC 92
+        assertThat(linhas).hasSize(11).allSatisfy(l -> assertThat(l).hasSize(168));
 
         String hoje = LocalDate.now().format(DateTimeFormatter.ofPattern("yyDDD"));
         String hojeYddd = hoje.substring(1);
@@ -82,8 +82,8 @@ class CompensacaoJobTest extends InterchangePostgresTest {
         assertThat(tcr0.substring(20, 23)).isEqualTo("000");
         assertThat(tcr0.substring(49, 57)).isEqualTo("10000001");           // Business ID
         assertThat(tcr0.substring(57, 61)).isEqualTo("1205");               // data da compra MMDD
-        assertThat(tcr0.substring(61, 73)).isEqualTo("000000015050");       // valor de destino
-        assertThat(tcr0.substring(73, 76)).isEqualTo("986");
+        assertThat(tcr0.substring(61, 73)).isEqualTo("000000000000");       // valor de destino: a Visa preenche
+        assertThat(tcr0.substring(73, 76)).isEqualTo("   ");
         assertThat(tcr0.substring(76, 88)).isEqualTo("000000015050");       // valor de origem
         assertThat(tcr0.substring(88, 91)).isEqualTo("986");
         assertThat(tcr0.substring(91, 116).trim()).isEqualTo("ATACADO ORION LTDA");
@@ -94,32 +94,62 @@ class CompensacaoJobTest extends InterchangePostgresTest {
         assertThat(tcr0.substring(141, 144)).isEqualTo("SP ");
         assertThat(tcr0.charAt(146)).isEqualTo('1');                        // uso
         assertThat(tcr0.substring(147, 149)).isEqualTo("00");               // motivo
+        assertThat(tcr0.charAt(149)).isEqualTo('8');                        // liquidação doméstica
         assertThat(tcr0.substring(151, 157)).isEqualTo("A1B2C3");           // autorização
+        assertThat(tcr0.charAt(157)).isEqualTo('5');                        // terminal lê chip
         assertThat(tcr0.charAt(159)).isEqualTo('2');                        // portador identificado por senha
         assertThat(tcr0.substring(161, 163)).isEqualTo("07");               // aproximação
-        assertThat(tcr0.substring(163, 167)).isEqualTo(hojeYddd);           // data central de processamento
+        assertThat(tcr0.substring(163, 167)).isEqualTo("0000");             // data central: a Visa preenche
 
         String tcr1 = linhas.get(linhas.indexOf(tcr0) + 1);
         assertThat(tcr1.substring(0, 4)).isEqualTo("0501");
-        assertThat(tcr1.substring(4, 6)).isEqualTo("03");
-        assertThat(tcr1.substring(6, 22).trim()).isEqualTo("CREDIT_PARCELADO");
-        assertThat(tcr1.substring(22, 34)).isEqualTo("120513000001");
+        assertThat(tcr1.substring(16, 22)).isEqualTo("000000");             // referência de chargeback
+        assertThat(tcr1.substring(80, 95)).isEqualTo("12345678000195 ");    // Card Acceptor ID (CNPJ)
+        assertThat(tcr1.substring(95, 103)).isEqualTo("POS-ORIO");          // Terminal ID (DE 41)
+        assertThat(tcr1.substring(130, 132)).isEqualTo("03");               // parcelas
+
+        String tcr2 = linhas.get(linhas.indexOf(tcr0) + 2);
+        assertThat(tcr2.substring(0, 4)).isEqualTo("0502");
+        assertThat(tcr2.substring(16, 19)).isEqualTo("BR ");
+        assertThat(tcr2.substring(22, 25)).isEqualTo("027");                // crédito: liquida em 27 dias
+        assertThat(tcr2.substring(39, 41)).isEqualTo("11");                 // parcelado lojista, 1ª parcela
+        assertThat(tcr2.substring(41, 46)).isEqualTo("99003");              // 99000 + 3 parcelas
+        assertThat(tcr2.substring(47, 62)).isEqualTo("012345678000195");    // CNPJ
+
+        String tcr5 = linhas.get(linhas.indexOf(tcr0) + 3);
+        assertThat(tcr5.substring(0, 4)).isEqualTo("0505");
+        assertThat(tcr5.substring(19, 31)).isEqualTo("000000015050");       // valor autorizado
+        assertThat(tcr5.substring(31, 34)).isEqualTo("986");
+        assertThat(tcr5.substring(34, 36)).isEqualTo("00");                 // resposta da autorização
+        assertThat(tcr5.charAt(166)).isEqualTo('C');                        // funding source: crédito
 
         String arnDebito = jdbc.queryForObject("SELECT arn FROM visa_interchange.visa_clearing_sent WHERE transaction_id = ?", String.class, debito);
         String tcr0Debito = linhas.stream().filter(l -> l.startsWith("0500") && l.substring(26, 49).equals(arnDebito)).findFirst().orElseThrow();
         assertThat(tcr0Debito.substring(161, 163)).isEqualTo("01");         // digitada
-        assertThat(tcr0Debito.charAt(159)).isEqualTo('4');                  // sem verificação do portador
+        assertThat(tcr0Debito.charAt(159)).isEqualTo('4');                  // cartão não presente
+        String tcr2Debito = linhas.get(linhas.indexOf(tcr0Debito) + 2);
+        assertThat(tcr2Debito.substring(22, 25)).isEqualTo("000");          // débito: liquida no dia
+        assertThat(tcr2Debito.substring(39, 46)).isEqualTo("00     ");      // à vista
+        assertThat(linhas.get(linhas.indexOf(tcr0Debito) + 3).charAt(166)).isEqualTo('D');
         assertThat(arnDebito).isNotEqualTo(arnParcelada);
 
-        for (String trailer : List.of(linhas.get(5), linhas.get(6))) {
-            assertThat(trailer.substring(2, 13)).isEqualTo("498765" + hoje);
-            assertThat(trailer.substring(13, 28)).isEqualTo("000000000016050");  // soma
-            assertThat(trailer.substring(28, 40)).isEqualTo("000000000002");     // vendas
-            assertThat(trailer.substring(40, 46)).isEqualTo("000001");           // lote
-            assertThat(trailer.substring(46, 58)).isEqualTo("000000000004");     // TCRs
+        String lote = linhas.get(9);
+        String arquivo = linhas.get(10);
+        for (String trailer : List.of(lote, arquivo)) {
+            assertThat(trailer.substring(2, 4)).isEqualTo("00");
+            assertThat(trailer.substring(4, 15)).isEqualTo("498765" + hoje);
+            assertThat(trailer.substring(15, 30)).isEqualTo("000000000000000");  // valor de destino: em branco
+            assertThat(trailer.substring(30, 42)).isEqualTo("000000000002");     // vendas
+            assertThat(trailer.substring(42, 48)).isEqualTo("000001");           // lote
+            assertThat(trailer.substring(101, 116)).isEqualTo("000000000016050"); // soma (valor de origem)
         }
-        assertThat(linhas.get(5)).startsWith("91");
-        assertThat(linhas.get(6)).startsWith("92");
+        assertThat(lote).startsWith("91");
+        assertThat(lote.substring(48, 60)).isEqualTo("000000000009");       // 8 TCRs das vendas + o trailer
+        assertThat(lote.substring(66, 74)).isEqualTo("00000001");
+        assertThat(lote.substring(74, 83)).isEqualTo("000000003");
+        assertThat(arquivo).startsWith("92");
+        assertThat(arquivo.substring(48, 60)).isEqualTo("000000000011");    // + cabeçalho e trailer do lote
+        assertThat(arquivo.substring(74, 83)).isEqualTo("000000004");
 
         // o envio fica registrado no interchange; a venda do merchant-service não muda
         assertThat(jdbc.queryForList("SELECT transaction_id FROM visa_interchange.visa_clearing_sent", UUID.class))
@@ -150,8 +180,8 @@ class CompensacaoJobTest extends InterchangePostgresTest {
         UUID id = UUID.randomUUID();
         jdbc.update("""
                 INSERT INTO core.transaction (id, amount, auth_code, authorization_code, rrn, card_bin, card_brand, card_last_four,
-                                              product_type, status, merchant_id, created_at, source_entry_mode)
-                VALUES (?, ?, ?, ?, ?, '435087', ?, '2776', ?, ?, ?, ?, ?)""",
+                                              product_type, status, merchant_id, created_at, source_entry_mode, source_terminal_sn)
+                VALUES (?, ?, ?, ?, ?, '435087', ?, '2776', ?, ?, ?, ?, ?, 'POS-ORION-992')""",
                 id, new BigDecimal(valor), autorizacao, autorizacao, rrn, bandeira, produto, status, lojista,
                 Timestamp.valueOf(LocalDateTime.of(2026, 12, 5, 14, 30)), entrada);
         return id;

@@ -57,14 +57,14 @@ public class OutgoingWriterConfig {
                 .resource(new FileSystemResource(clearingFile.getPath()))
                 .lineAggregator(ClearingRecord::formattedLines)
                 .headerCallback(w -> w.write(ClearingLayout.header(properties.getAcquirerBin(), LocalDate.now())))
-                // Um lote por arquivo: TC 91 (lote) e TC 92 (arquivo) com os mesmos totais
+                // Um lote por arquivo: TC 91 (lote) e TC 92 (arquivo); contagens em ClearingLayout.batchTrailer/fileTrailer
                 .footerCallback(w -> {
                     long count = clearingFile.getCount().get();
                     long total = clearingFile.getTotalCents().get();
                     long tcrs = count * ClearingRecord.TCRS_PER_SALE;
-                    w.write(ClearingLayout.trailer("91", properties.getAcquirerBin(), LocalDate.now(), total, count, tcrs));
+                    w.write(ClearingLayout.batchTrailer(properties.getAcquirerBin(), LocalDate.now(), total, count, tcrs));
                     w.write("\n");
-                    w.write(ClearingLayout.trailer("92", properties.getAcquirerBin(), LocalDate.now(), total, count, tcrs));
+                    w.write(ClearingLayout.fileTrailer(properties.getAcquirerBin(), LocalDate.now(), total, count, tcrs));
                 })
                 .lineSeparator("\n")
                 .shouldDeleteIfEmpty(true)

@@ -11,27 +11,31 @@ import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 
 /**
- * Layout do arquivo de compensação (OrionPay → Visa) no formato do Base II: TC 90, TC 05 (TCR 0 e TCR 1), TC 91 e
- * TC 92, 168 posições por registro. Posições do TC 05 TCR 0 de fontes públicas (a especificação oficial só é entregue a
- * membros credenciados): contrato e marcas [confirmar]/[simulação] em gateway-visa/tools/base2/LAYOUT.md.
+ * Layout do arquivo de compensação (OrionPay → Visa) no formato do Base II: TC 90, TC 05 (TCR 0, 1, 2 BRA e 5), TC 91
+ * e TC 92, 168 posições por registro. Posições e valores conferidos com um sistema de compensação Visa certificado
+ * no Brasil (referência em gateway-visa/tools/base2/LAYOUT.md, que é o contrato com o simulador).
  * Mudou aqui, mude lá e os testes dos dois lados.
  */
 public final class ClearingLayout {
 
     public static final int LINE_LENGTH = 168;
     public static final String CURRENCY_BRL = "986";
+    /** Prazo de liquidação da Visa doméstica (TCR 2 BRA, settlement type): crédito em 27 dias, débito no dia. */
+    static final String SETTLEMENT_TYPE_CREDIT = "027";
+    static final String SETTLEMENT_TYPE_DEBIT = "000";
     private static final DateTimeFormatter MMDD = DateTimeFormatter.ofPattern("MMdd");
 
     private ClearingLayout() {
     }
 
-    /** TC 90: 1-2 "90", 3-8 BIN da adquirente, 9-13 data de processamento YYDDD. */
+    /** TC 90: 1-2 "90", 3-8 BIN da adquirente, 9-13 data de processamento YYDDD; o resto em branco. */
     public static String header(String acquirerBin, LocalDate processingDate) {
         return line("90" + text(acquirerBin, 6) + yyddd(processingDate));
     }
 
     /**
-     * TC 05 TCR 0 (venda) + TCR 1 (parcelas, produto e RRN, [simulação]). Falta de dado obrigatório lança
+     * TC 05 de uma venda: TCR 0 (dados da venda), TCR 1 (estabelecimento, terminal e parcelas), TCR 2 BRA (dados
+     * nacionais: prazo, parcelado e CNPJ) e TCR 5 (autorização e funding source). Falta de dado obrigatório lança
      * {@link InvalidTransactionDataException} (a venda é pulada).
      */
     public static String sale(ClearingSale s, String arn, String businessId, String mcc, LocalDate processingDate) {
@@ -43,28 +47,77 @@ public final class ClearingLayout {
         require(arn != null && arn.length() == 23, s, "ARN");
 
         long cents = cents(s.amount());
-        String tcr0 = line("05" + "0" + "0"
+        return String.join("\n", tcr0(s, arn, businessId, mcc, cents), tcr1(s), tcr2Bra(s), tcr5(s, cents));
+    }
+
+    /** TCR 0: o valor vai no campo de origem; o de destino (e a moeda de destino) a Visa preenche. */
+    private static String tcr0(ClearingSale s, String arn, String businessId, String mcc, long cents) {
+        return line("05" + "0" + "0"
                 + maskedAccount(s.cardBin(), s.cardLastFour()) + "000" + " " + " " + " "
                 + arn + text(businessId, 8)
                 + s.createdAt().toLocalDate().format(MMDD)
-                + number(cents, 12) + CURRENCY_BRL + number(cents, 12) + CURRENCY_BRL
+                + number(0, 12) + "   " + number(cents, 12) + CURRENCY_BRL
                 + text(ascii(s.merchantName()), 25) + text(ascii(s.merchantCity()), 13) + "BR " + text(mcc, 4)
                 + text(digits(s.merchantZip()), 5) + text(ascii(s.merchantState()), 3)
-                + " " + " " + "1" + "00" + " " + " "
+                + " " + " " + "1" + "00" + "8" + " "
                 + text(s.authorizationCode(), 6) + "5" + " " + cardholderIdMethod(s.entryMode()) + " "
-                + posEntryMode(s.entryMode()) + yddd(processingDate) + "0");
-        String tcr1 = line("05" + "0" + "1" + number(Math.max(1, s.installments()), 2) + text(s.productType(), 16)
-                + text(s.rrn(), 12));
-        return tcr0 + "\n" + tcr1;
+                + posEntryMode(s.entryMode()) + "0000" + "0");
     }
 
-    /** TC 91 (lote) ou TC 92 (arquivo): BIN, data, soma, quantidade de vendas, lote e quantidade de TCRs. */
-    public static String trailer(String code, String acquirerBin, LocalDate processingDate, long totalCents, long count, long tcrs) {
-        return line(code + text(acquirerBin, 6) + yyddd(processingDate) + number(totalCents, 15) + number(count, 12)
-                + "000001" + number(tcrs, 12));
+    /** TCR 1: Card Acceptor ID (CNPJ), Terminal ID (DE 41) e quantidade de parcelas (131-132). */
+    private static String tcr1(ClearingSale s) {
+        return line("05" + "0" + "1"
+                + " " + "  " + " ".repeat(9) + "000000" + " " + " ".repeat(50) + "  " + "   " + " " + " "
+                + text(digits(s.merchantDocument()), 15) + text(s.terminalId(), 8) + number(0, 12)
+                + " " + " " + number(0, 6) + " " + " " + "0" + " " + " " + " " + " "
+                + number(parcelado(s) ? s.installments() : 0, 2)
+                + " ".repeat(25) + number(0, 9) + " " + " ");
     }
 
-    /** ARN: "2" + BIN (6) + YDDD (4) + sequência (11) + dígito de Luhn. */
+    /**
+     * TCR 2 BRA: prazo de liquidação (23-25), parcelado (40-41 e 42-46) e CNPJ (48-62). Parcelado lojista: parcela + 10
+     * e "99000" + quantidade de parcelas. A OrionPay apresenta a venda inteira uma vez, como a 1ª parcela (SIM-11).
+     */
+    private static String tcr2Bra(ClearingSale s) {
+        String installmentCode = parcelado(s) ? "11" : "00";
+        String specialMerchant = parcelado(s) ? String.valueOf(99000 + s.installments()) : "     ";
+        return line("05" + "0" + "2"
+                + " ".repeat(12) + "BR " + "   " + (debit(s) ? SETTLEMENT_TYPE_DEBIT : SETTLEMENT_TYPE_CREDIT)
+                + number(0, 10) + "0000" + installmentCode + specialMerchant + " "
+                + number(Long.parseLong("0" + digits(s.merchantDocument())), 15));
+    }
+
+    /** TCR 5: valor e moeda autorizados, resposta "00" e funding source (167): D débito, C crédito. */
+    private static String tcr5(ClearingSale s, long cents) {
+        return line("05" + "0" + "5"
+                + number(0, 15) + number(cents, 12) + CURRENCY_BRL + "00" + "    " + " " + " " + "  " + "00" + "01" + " "
+                + number(cents, 12) + " " + " ".repeat(14) + " " + "  " + "  " + " ".repeat(10)
+                + number(0, 15) + " " + number(0, 8) + number(0, 8) + number(0, 12) + "  " + " ".repeat(6) + " "
+                + "    " + " " + number(0, 16) + " " + (debit(s) ? "D" : "C") + " ");
+    }
+
+    /**
+     * TC 91 (lote): soma dos valores no campo de origem (102-116), quantidade de vendas (31-42), lote 1 (43-48),
+     * TCRs do lote mais o próprio trailer (49-60), lote do centro (67-74) e transações mais o trailer (75-83).
+     */
+    public static String batchTrailer(String acquirerBin, LocalDate processingDate, long totalCents, long count, long saleTcrs) {
+        return trailer("91", acquirerBin, processingDate, totalCents, count, saleTcrs + 1, number(1, 8), count + 1);
+    }
+
+    /** TC 92 (arquivo): como o TC 91, contando também o cabeçalho e o trailer de lote (TCRs) e o lote (transações). */
+    public static String fileTrailer(String acquirerBin, LocalDate processingDate, long totalCents, long count, long saleTcrs) {
+        return trailer("92", acquirerBin, processingDate, totalCents, count, saleTcrs + 3, " ".repeat(8), count + 2);
+    }
+
+    private static String trailer(String code, String acquirerBin, LocalDate processingDate, long totalCents, long count,
+                                  long tcrs, String centerBatchId, long transactions) {
+        return line(code + "0" + "0" + text(acquirerBin, 6) + yyddd(processingDate) + number(0, 15)
+                + number(count, 12) + number(1, 6) + number(tcrs, 12) + number(0, 6) + centerBatchId
+                + number(transactions, 9) + number(0, 18) + number(totalCents, 15)
+                + number(0, 15) + number(0, 15) + number(0, 15) + " ".repeat(7));
+    }
+
+    /** ARN: "2" (venda) + BIN (6) + YDDD (4) + sequência (11) + dígito de Luhn. */
     public static String arn(String acquirerBin, LocalDate processingDate, long sequence) {
         String base = "2" + text(acquirerBin, 6) + yddd(processingDate) + number(sequence, 11);
         return base + luhn(base);
@@ -79,7 +132,7 @@ public final class ClearingLayout {
         return bin.trim() + "0".repeat(16 - bin.trim().length() - lastFour.trim().length()) + lastFour.trim();
     }
 
-    /** POS entry mode [confirmar]: 07 aproximação, 05 chip, 90 tarja, 01 digitada. */
+    /** POS entry mode: 07 aproximação, 05 chip, 90 tarja, 01 digitada. */
     static String posEntryMode(String entryMode) {
         String m = entryMode == null ? "" : entryMode.toUpperCase(Locale.ROOT);
         if (m.startsWith("CONTACTLESS")) return "07";
@@ -89,9 +142,20 @@ public final class ClearingLayout {
         return "00";
     }
 
-    /** Método de identificação do portador [confirmar]: 2 senha, 4 sem verificação. */
+    /** Método de identificação do portador: 2 senha, 4 digitada (sem cartão presente), 1 nos demais. */
     static String cardholderIdMethod(String entryMode) {
-        return entryMode != null && entryMode.toUpperCase(Locale.ROOT).contains("PIN") ? "2" : "4";
+        String m = entryMode == null ? "" : entryMode.toUpperCase(Locale.ROOT);
+        if (m.contains("PIN")) return "2";
+        if ("01".equals(posEntryMode(entryMode))) return "4";
+        return "1";
+    }
+
+    static boolean debit(ClearingSale s) {
+        return s.productType() != null && s.productType().toUpperCase(Locale.ROOT).startsWith("DEBIT");
+    }
+
+    static boolean parcelado(ClearingSale s) {
+        return !debit(s) && s.installments() > 1;
     }
 
     static String yyddd(LocalDate d) {
@@ -149,6 +213,7 @@ public final class ClearingLayout {
         return "0".repeat(size - v.length()) + v;
     }
 
+    /** Cada registro tem exatamente 168 posições: conteúdo maior é erro de layout, menor é completado com espaços. */
     private static String line(String content) {
         if (content.length() > LINE_LENGTH) {
             throw new IllegalArgumentException("linha com " + content.length() + " caracteres");
