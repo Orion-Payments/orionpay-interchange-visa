@@ -16,7 +16,9 @@ import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Timestamp;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.Stream;
@@ -24,9 +26,9 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * FIN-14 (ADR 0004 do merchant-service): um gerador de compensação só, lendo core.transaction, com RRN e código de
- * autorização no arquivo (layout em gateway-visa/tools/base2/LAYOUT.md), registrando o envio na tabela do próprio
- * interchange e sem alterar a venda do merchant-service.
+ * Compensação no layout do Base II (TC 90, TC 05 com TCR 0 e TCR 1, TC 91, TC 92), posições de fonte pública
+ * (gateway-visa/tools/base2/LAYOUT.md). Cada venda leva um ARN de 23 dígitos, gravado em visa_clearing_sent: é por ele
+ * que a liquidação da Visa volta. FIN-14: um gerador só, lendo core.transaction, sem alterar a venda.
  */
 class CompensacaoJobTest extends InterchangePostgresTest {
 
@@ -34,52 +36,90 @@ class CompensacaoJobTest extends InterchangePostgresTest {
     @Autowired @Qualifier("visaOutgoingClearingJob") private Job compensacao;
     @Autowired private JdbcTemplate jdbc;
 
+    private UUID lojista;
+
     @BeforeEach
     void limpar() throws IOException {
-        jdbc.execute("TRUNCATE visa_interchange.visa_clearing_sent, core.transaction, ops.settlement_entry");
+        jdbc.execute("TRUNCATE visa_interchange.visa_clearing_sent, core.transaction, ops.settlement_entry, core.merchant, core.merchant_address");
         try (Stream<Path> arquivos = Files.list(OUTBOX)) {
             for (Path p : arquivos.toList()) Files.delete(p);
         }
+        lojista = UUID.randomUUID();
+        jdbc.update("INSERT INTO core.merchant (id, legal_name) VALUES (?, 'Atacado Orion LTDA')", lojista);
+        jdbc.update("INSERT INTO core.merchant_address (id, merchant_id, city, state, zip_code, is_main_address) VALUES (?, ?, 'São Paulo', 'SP', '01310100', true)",
+                UUID.randomUUID(), lojista);
     }
 
     @Test
-    void apresentaCadaVendaVisaAprovadaComRrnUmaVez_semAlterarAVenda() throws Exception {
-        UUID parcelada = venda("APPROVED", "VISA", "120513000001", "A1B2C3", "150.50", "CREDIT_PARCELADO");
+    void apresentaCadaVendaVisaAprovadaUmaVez_noLayoutBaseII() throws Exception {
+        UUID parcelada = venda("APPROVED", "VISA", "120513000001", "A1B2C3", "150.50", "CREDIT_PARCELADO", "CONTACTLESS_PIN");
         jdbc.update("INSERT INTO ops.settlement_entry (id, transaction_id, total_installments) VALUES (?, ?, 3)",
                 UUID.randomUUID(), parcelada);
-        UUID debito = venda("APPROVED", "VISA", "120513000002", "D4E5F6", "10.00", "DEBIT");
-        UUID estornada = venda("REVERSED", "VISA", "120513000003", "G7H8I9", "20.00", "DEBIT");
-        UUID semRrn = venda("APPROVED", "VISA", null, "J1K2L3", "30.00", "DEBIT");
-        UUID outraBandeira = venda("APPROVED", "MASTERCARD", "120513000005", "M4N5O6", "40.00", "DEBIT");
+        UUID debito = venda("APPROVED", "VISA", "120513000002", "D4E5F6", "10.00", "DEBIT", "MANUAL");
+        UUID estornada = venda("REVERSED", "VISA", "120513000003", "G7H8I9", "20.00", "DEBIT", "CONTACTLESS");
+        UUID semRrn = venda("APPROVED", "VISA", null, "J1K2L3", "30.00", "DEBIT", "CONTACTLESS");
+        UUID outraBandeira = venda("APPROVED", "MASTERCARD", "120513000005", "M4N5O6", "40.00", "DEBIT", "CONTACTLESS");
 
-        // When
         assertThat(rodar().getStatus()).isEqualTo(BatchStatus.COMPLETED);
 
-        // Then: um arquivo, com cabeçalho, as duas vendas elegíveis e o trailer com os totais
         List<Path> arquivos = arquivosGerados();
         assertThat(arquivos).hasSize(1);
         assertThat(arquivos.get(0).getFileName().toString()).matches("visa_clearing_\\d{8}_\\d{6,}\\.txt");
         List<String> linhas = Files.readAllLines(arquivos.get(0));
-        assertThat(linhas).hasSize(4).allSatisfy(l -> assertThat(l).hasSize(168));
-        assertThat(linhas.get(0)).startsWith("90ORIONPAY01");
+        // cabeçalho + 2 vendas x (TCR 0 + TCR 1) + TC 91 + TC 92
+        assertThat(linhas).hasSize(7).allSatisfy(l -> assertThat(l).hasSize(168));
 
-        String linhaParcelada = linhas.stream().filter(l -> l.substring(2, 38).equals(parcelada.toString())).findFirst().orElseThrow();
-        assertThat(linhaParcelada.substring(0, 2)).isEqualTo("05");
-        assertThat(linhaParcelada.substring(38, 44)).isEqualTo("435087");
-        assertThat(linhaParcelada.substring(44, 48)).isEqualTo("2776");
-        assertThat(linhaParcelada.substring(48, 60)).isEqualTo("000000015050");
-        assertThat(linhaParcelada.substring(60, 66)).isEqualTo("A1B2C3");
-        assertThat(linhaParcelada.substring(66, 78)).isEqualTo("120513000001");
-        assertThat(linhaParcelada.substring(78, 86)).isEqualTo("20261205");
-        assertThat(linhaParcelada.substring(86, 102).trim()).isEqualTo("CREDIT_PARCELADO");
-        assertThat(linhaParcelada.substring(102, 104)).isEqualTo("03");
-        assertThat(linhas.stream().filter(l -> l.startsWith("05")).map(l -> l.substring(2, 38)))
-                .containsExactlyInAnyOrder(parcelada.toString(), debito.toString());
+        String hoje = LocalDate.now().format(DateTimeFormatter.ofPattern("yyDDD"));
+        String hojeYddd = hoje.substring(1);
+        assertThat(linhas.get(0)).startsWith("90" + "498765" + hoje);
 
-        String trailer = linhas.get(3);
-        assertThat(trailer.substring(0, 2)).isEqualTo("92");
-        assertThat(trailer.substring(2, 10)).isEqualTo("00000002");
-        assertThat(trailer.substring(10, 25)).isEqualTo("000000000016050");
+        String arnParcelada = jdbc.queryForObject("SELECT arn FROM visa_interchange.visa_clearing_sent WHERE transaction_id = ?", String.class, parcelada);
+        assertThat(arnParcelada).hasSize(23).startsWith("2" + "498765" + hojeYddd);
+        assertThat(luhnValido(arnParcelada)).isTrue();
+
+        String tcr0 = linhas.stream().filter(l -> l.startsWith("0500") && l.substring(26, 49).equals(arnParcelada)).findFirst().orElseThrow();
+        assertThat(tcr0.substring(4, 20)).isEqualTo("4350870000002776");   // conta mascarada
+        assertThat(tcr0.substring(20, 23)).isEqualTo("000");
+        assertThat(tcr0.substring(49, 57)).isEqualTo("10000001");           // Business ID
+        assertThat(tcr0.substring(57, 61)).isEqualTo("1205");               // data da compra MMDD
+        assertThat(tcr0.substring(61, 73)).isEqualTo("000000015050");       // valor de destino
+        assertThat(tcr0.substring(73, 76)).isEqualTo("986");
+        assertThat(tcr0.substring(76, 88)).isEqualTo("000000015050");       // valor de origem
+        assertThat(tcr0.substring(88, 91)).isEqualTo("986");
+        assertThat(tcr0.substring(91, 116).trim()).isEqualTo("ATACADO ORION LTDA");
+        assertThat(tcr0.substring(116, 129).trim()).isEqualTo("SAO PAULO");  // sem acento: o arquivo é ASCII
+        assertThat(tcr0.substring(129, 132)).isEqualTo("BR ");
+        assertThat(tcr0.substring(132, 136)).isEqualTo("5411");             // MCC
+        assertThat(tcr0.substring(136, 141)).isEqualTo("01310");
+        assertThat(tcr0.substring(141, 144)).isEqualTo("SP ");
+        assertThat(tcr0.charAt(146)).isEqualTo('1');                        // uso
+        assertThat(tcr0.substring(147, 149)).isEqualTo("00");               // motivo
+        assertThat(tcr0.substring(151, 157)).isEqualTo("A1B2C3");           // autorização
+        assertThat(tcr0.charAt(159)).isEqualTo('2');                        // portador identificado por senha
+        assertThat(tcr0.substring(161, 163)).isEqualTo("07");               // aproximação
+        assertThat(tcr0.substring(163, 167)).isEqualTo(hojeYddd);           // data central de processamento
+
+        String tcr1 = linhas.get(linhas.indexOf(tcr0) + 1);
+        assertThat(tcr1.substring(0, 4)).isEqualTo("0501");
+        assertThat(tcr1.substring(4, 6)).isEqualTo("03");
+        assertThat(tcr1.substring(6, 22).trim()).isEqualTo("CREDIT_PARCELADO");
+        assertThat(tcr1.substring(22, 34)).isEqualTo("120513000001");
+
+        String arnDebito = jdbc.queryForObject("SELECT arn FROM visa_interchange.visa_clearing_sent WHERE transaction_id = ?", String.class, debito);
+        String tcr0Debito = linhas.stream().filter(l -> l.startsWith("0500") && l.substring(26, 49).equals(arnDebito)).findFirst().orElseThrow();
+        assertThat(tcr0Debito.substring(161, 163)).isEqualTo("01");         // digitada
+        assertThat(tcr0Debito.charAt(159)).isEqualTo('4');                  // sem verificação do portador
+        assertThat(arnDebito).isNotEqualTo(arnParcelada);
+
+        for (String trailer : List.of(linhas.get(5), linhas.get(6))) {
+            assertThat(trailer.substring(2, 13)).isEqualTo("498765" + hoje);
+            assertThat(trailer.substring(13, 28)).isEqualTo("000000000016050");  // soma
+            assertThat(trailer.substring(28, 40)).isEqualTo("000000000002");     // vendas
+            assertThat(trailer.substring(40, 46)).isEqualTo("000001");           // lote
+            assertThat(trailer.substring(46, 58)).isEqualTo("000000000004");     // TCRs
+        }
+        assertThat(linhas.get(5)).startsWith("91");
+        assertThat(linhas.get(6)).startsWith("92");
 
         // o envio fica registrado no interchange; a venda do merchant-service não muda
         assertThat(jdbc.queryForList("SELECT transaction_id FROM visa_interchange.visa_clearing_sent", UUID.class))
@@ -95,7 +135,7 @@ class CompensacaoJobTest extends InterchangePostgresTest {
 
     @Test
     void naoReapresentaVendaJaEnviada() throws Exception {
-        venda("APPROVED", "VISA", "120513000010", "P7Q8R9", "99.90", "CREDIT_A_VISTA");
+        venda("APPROVED", "VISA", "120513000010", "P7Q8R9", "99.90", "CREDIT_A_VISTA", "CONTACTLESS");
 
         rodar();
         rodar(); // segunda rodada: nada novo
@@ -106,15 +146,28 @@ class CompensacaoJobTest extends InterchangePostgresTest {
 
     // ---------------------------------------------------------------- helpers
 
-    private UUID venda(String status, String bandeira, String rrn, String autorizacao, String valor, String produto) {
+    private UUID venda(String status, String bandeira, String rrn, String autorizacao, String valor, String produto, String entrada) {
         UUID id = UUID.randomUUID();
         jdbc.update("""
                 INSERT INTO core.transaction (id, amount, auth_code, authorization_code, rrn, card_bin, card_brand, card_last_four,
-                                              product_type, status, merchant_id, created_at)
-                VALUES (?, ?, ?, ?, ?, '435087', ?, '2776', ?, ?, ?, ?)""",
-                id, new BigDecimal(valor), autorizacao, autorizacao, rrn, bandeira, produto, status, UUID.randomUUID(),
-                Timestamp.valueOf(LocalDateTime.of(2026, 12, 5, 14, 30)));
+                                              product_type, status, merchant_id, created_at, source_entry_mode)
+                VALUES (?, ?, ?, ?, ?, '435087', ?, '2776', ?, ?, ?, ?, ?)""",
+                id, new BigDecimal(valor), autorizacao, autorizacao, rrn, bandeira, produto, status, lojista,
+                Timestamp.valueOf(LocalDateTime.of(2026, 12, 5, 14, 30)), entrada);
         return id;
+    }
+
+    private static boolean luhnValido(String numero) {
+        int soma = 0;
+        for (int i = 0; i < numero.length(); i++) {
+            int d = numero.charAt(numero.length() - 1 - i) - '0';
+            if (i % 2 == 1) {
+                d *= 2;
+                if (d > 9) d -= 9;
+            }
+            soma += d;
+        }
+        return soma % 10 == 0;
     }
 
     private JobExecution rodar() throws Exception {

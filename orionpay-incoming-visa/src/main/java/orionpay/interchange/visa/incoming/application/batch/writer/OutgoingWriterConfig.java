@@ -55,10 +55,17 @@ public class OutgoingWriterConfig {
         return new FlatFileItemWriterBuilder<ClearingRecord>()
                 .name("outgoingClearingFileWriter")
                 .resource(new FileSystemResource(clearingFile.getPath()))
-                .lineAggregator(ClearingRecord::formattedLine)
-                .headerCallback(w -> w.write(ClearingLayout.header(properties.getAcquirerId(), LocalDate.now())))
-                .footerCallback(w -> w.write(ClearingLayout.trailer(clearingFile.getCount().get(),
-                        clearingFile.getTotalCents().get())))
+                .lineAggregator(ClearingRecord::formattedLines)
+                .headerCallback(w -> w.write(ClearingLayout.header(properties.getAcquirerBin(), LocalDate.now())))
+                // Um lote por arquivo: TC 91 (lote) e TC 92 (arquivo) com os mesmos totais
+                .footerCallback(w -> {
+                    long count = clearingFile.getCount().get();
+                    long total = clearingFile.getTotalCents().get();
+                    long tcrs = count * ClearingRecord.TCRS_PER_SALE;
+                    w.write(ClearingLayout.trailer("91", properties.getAcquirerBin(), LocalDate.now(), total, count, tcrs));
+                    w.write("\n");
+                    w.write(ClearingLayout.trailer("92", properties.getAcquirerBin(), LocalDate.now(), total, count, tcrs));
+                })
                 .lineSeparator("\n")
                 .shouldDeleteIfEmpty(true)
                 .transactional(true)
@@ -73,14 +80,15 @@ public class OutgoingWriterConfig {
         return new JdbcBatchItemWriterBuilder<ClearingRecord>()
                 .dataSource(dataSource)
                 .sql("""
-                        INSERT INTO visa_interchange.visa_clearing_sent (transaction_id, file_name, rrn, auth_code, amount)
-                        VALUES (?, ?, ?, ?, ?)""")
+                        INSERT INTO visa_interchange.visa_clearing_sent (transaction_id, file_name, rrn, auth_code, amount, arn)
+                        VALUES (?, ?, ?, ?, ?, ?)""")
                 .itemPreparedStatementSetter((r, ps) -> {
                     ps.setObject(1, r.transactionId());
                     ps.setString(2, clearingFile.getFileName());
                     ps.setString(3, r.rrn());
                     ps.setString(4, r.authorizationCode());
                     ps.setBigDecimal(5, r.amount());
+                    ps.setString(6, r.arn());
                 })
                 .assertUpdates(true)
                 .build();

@@ -20,6 +20,9 @@ import java.nio.file.Path;
         "spring.batch.jdbc.initialize-schema=never",
         "orionpay.interchange.visa.clearing.cron=-",
         "orionpay.interchange.visa.baseii.acquirer-id=ORIONPAY01",
+        "orionpay.interchange.visa.baseii.acquirer-bin=498765",
+        "orionpay.interchange.visa.baseii.business-id=10000001",
+        "orionpay.interchange.visa.baseii.default-mcc=5411",
         "visa.sftp.polling-delay=600000"
 })
 public abstract class InterchangePostgresTest {

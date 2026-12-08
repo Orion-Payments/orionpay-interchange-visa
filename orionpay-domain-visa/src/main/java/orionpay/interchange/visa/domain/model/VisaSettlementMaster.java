@@ -42,6 +42,10 @@ public class VisaSettlementMaster {
     @Setter
     private String rrnNumber;
 
+    /** ARN da venda (Base II): é por ele que a liquidação volta e acha a venda apresentada. */
+    @Setter
+    private String arn;
+
     public VisaSettlementMaster(
             CorrelationId auditUuid,
             String cardBin,

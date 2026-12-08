@@ -13,8 +13,8 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.FileSystemResource;
 
 /**
- * Leitor do arquivo de liquidação (TC 50). Contrato de posições: gateway-visa/tools/base2/LAYOUT.md.
- * Pula o cabeçalho (lido pelo ReadVisaHeaderTasklet); o trailer passa por aqui e é descartado no processor.
+ * Leitor do arquivo de liquidação (TC 50 por venda; o resumo TC 46 VSS-110 é conferido no trailer). Contrato de posições: gateway-visa/tools/base2/LAYOUT.md.
+ * Pula o cabeçalho (lido pelo ReadVisaHeaderTasklet); TC 46 e trailer passam por aqui e são descartados no processor.
  */
 @Configuration
 public class VisaTc50ItemReader {
@@ -23,20 +23,20 @@ public class VisaTc50ItemReader {
     @StepScope
     public FlatFileItemReader<TC50TCR0Dto> tc50Reader(@Value("#{jobParameters['fileName']}") String fileName) {
         FixedLengthTokenizer tokenizer = new FixedLengthTokenizer();
-        tokenizer.setNames("transactionCode", "cardBin", "cardLastFour", "grossAmount", "interchangeAmount",
-                "authCode", "rrn", "settlementDate", "transactionDate", "usageCode", "reasonCode", "rawLine");
+        tokenizer.setNames("transactionCode", "accountNumber", "arn", "grossAmount", "currencyCode",
+                "interchangeAmount", "authCode", "purchaseDate", "settlementDate", "usageCode", "reasonCode", "rawLine");
         tokenizer.setColumns(
                 new Range(1, 2),     // TC
-                new Range(3, 8),     // BIN
-                new Range(9, 12),    // últimos 4
-                new Range(31, 42),   // valor bruto (centavos)
-                new Range(43, 54),   // intercâmbio (centavos)
-                new Range(55, 60),   // código de autorização
-                new Range(61, 72),   // RRN
-                new Range(75, 82),   // data de liquidação yyyyMMdd
-                new Range(83, 90),   // data da venda yyyyMMdd
-                new Range(91, 91),   // uso
-                new Range(92, 95),   // motivo
+                new Range(5, 20),    // número da conta
+                new Range(21, 43),   // ARN
+                new Range(44, 55),   // valor bruto (centavos)
+                new Range(56, 58),   // moeda
+                new Range(59, 70),   // intercâmbio (centavos)
+                new Range(71, 76),   // código de autorização
+                new Range(77, 80),   // data da compra MMDD
+                new Range(81, 88),   // data de liquidação yyyyMMdd
+                new Range(89, 89),   // uso
+                new Range(90, 91),   // motivo
                 new Range(1, 168));  // linha inteira, para a auditoria
         tokenizer.setStrict(false); // trailer e linhas curtas não quebram a leitura
 

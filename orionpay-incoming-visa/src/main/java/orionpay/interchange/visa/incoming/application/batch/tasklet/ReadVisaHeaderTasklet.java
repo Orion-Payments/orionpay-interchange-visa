@@ -40,7 +40,7 @@ public class ReadVisaHeaderTasklet implements Tasklet {
             String headerLine = reader.readLine();
 
             // Validação de integridade física da linha
-            if (headerLine == null || headerLine.length() < 27) {
+            if (headerLine == null || headerLine.length() < 13) {
                 throw new IllegalStateException("Header inválido ou muito curto para o padrão Visa.");
             }
 
@@ -51,14 +51,16 @@ public class ReadVisaHeaderTasklet implements Tasklet {
             }
 
             // Extração baseada no layout fixo
-            String sourceBin = headerLine.substring(10, 16).trim();
-            String transmissionDateStr = headerLine.substring(19, 27).trim();
+            // Base II (gateway-visa/tools/base2/LAYOUT.md): 3-8 BIN de origem, 9-13 data de processamento YYDDD
+            String sourceBin = headerLine.substring(2, 8).trim();
+            String transmissionDateStr = headerLine.substring(8, 13).trim();
 
             // Auditoria do recebimento
             saveAudit(headerLine);
 
             // Conversão da Data (Formato YYYYMMDD)
-            LocalDate transmissionDate = LocalDate.parse(transmissionDateStr, DateTimeFormatter.ofPattern("yyyyMMdd"));
+            LocalDate transmissionDate = LocalDate.ofYearDay(2000 + Integer.parseInt(transmissionDateStr.substring(0, 2)),
+                    Integer.parseInt(transmissionDateStr.substring(2, 5)));
 
             log.info("Header Processado -> BIN: {}, Data: {}", sourceBin, transmissionDate);
 

@@ -38,12 +38,23 @@ public class ReadVisaTrailerTasklet implements Tasklet {
         log.info("Iniciando leitura do trailer do arquivo: {}", fileName);
         String lastLine = null;
         String currentLine;
-
+        // Totais dos TC 50 e o resumo TC 46 (VSS-110), para conferir o líquido que a Visa diz pagar
+        long tc50Count = 0;
+        long tc50Gross = 0;
+        long tc50Interchange = 0;
+        java.util.List<String> vssLines = new java.util.ArrayList<>();
         try (BufferedReader reader = Files.newBufferedReader(Paths.get(fileName))) {
             String line;
             while ((currentLine = reader.readLine()) != null) {
                 if (!currentLine.trim().isEmpty()) {
                     lastLine = currentLine;
+                    if (currentLine.startsWith("50") && currentLine.length() >= 70) {
+                        tc50Count++;
+                        tc50Gross += Long.parseLong(currentLine.substring(43, 55));
+                        tc50Interchange += Long.parseLong(currentLine.substring(58, 70));
+                    } else if (currentLine.startsWith("46")) {
+                        vssLines.add(currentLine);
+                    }
                 }
             }
         }
@@ -73,15 +84,17 @@ public class ReadVisaTrailerTasklet implements Tasklet {
         // Posições 45-56: Total Destination Amount (com 2 casas decimais implícitas)
         // Posições 57-64: Total Record Count (monetários + não monetários)
         try {
-
-            if (lastLine.length() < 64) {
-                throw new IllegalStateException("Linha 92 incompleta para validar totais (mínimo 64 caracteres).");
+            // Base II (LAYOUT.md): 14-28 soma dos brutos dos TC 50 (centavos), 29-40 quantidade de TC 50
+            if (lastLine.length() < 40) {
+                throw new IllegalStateException("Linha 92 incompleta para validar totais (mínimo 40 caracteres).");
             }
-            String totalAmountStr = lastLine.substring(44, 56).trim();
+            String totalAmountStr = lastLine.substring(13, 28).trim();
             BigDecimal expectedAmount = new BigDecimal(totalAmountStr).divide(new BigDecimal(100));
 
-            String totalCountStr = lastLine.substring(56, 64).trim();
+            String totalCountStr = lastLine.substring(28, 40).trim();
             Integer expectedCount = Integer.parseInt(totalCountStr);
+
+            checkVss110(vssLines, tc50Count, tc50Gross, tc50Interchange);
 
             log.info("Trailer lido com sucesso. Valor Esperado: {}, Qtd Esperada: {}", expectedAmount, expectedCount);
 
@@ -112,5 +125,34 @@ public class ReadVisaTrailerTasklet implements Tasklet {
         }
 
         return RepeatStatus.FINISHED;
+    }
+
+    /**
+     * Resumo de liquidação (TC 46, VSS-110): quantidade, bruto, intercâmbio e líquido precisam bater com a soma dos TC 50.
+     * É o valor que a Visa paga à adquirente; divergência aqui significa que o detalhe e o pagamento não conferem.
+     */
+    static void checkVss110(java.util.List<String> vssLines, long count, long gross, long interchange) {
+        if (vssLines.isEmpty()) {
+            throw new IllegalStateException("Arquivo de liquidação sem o resumo TC 46 (VSS-110).");
+        }
+        long vssCount = 0;
+        long vssGross = 0;
+        long vssInterchange = 0;
+        long vssNet = 0;
+        for (String l : vssLines) {
+            if (l.length() < 83 || !"VSS-110".equals(l.substring(10, 17))) {
+                throw new IllegalStateException("Registro TC 46 fora do layout VSS-110: " + l.trim());
+            }
+            vssCount += Long.parseLong(l.substring(28, 37));
+            vssGross += Long.parseLong(l.substring(37, 52));
+            vssInterchange += Long.parseLong(l.substring(52, 67));
+            vssNet += Long.parseLong(l.substring(67, 82)) * ("D".equals(l.substring(82, 83)) ? -1 : 1);
+        }
+        if (vssCount != count || vssGross != gross || vssInterchange != interchange || vssNet != gross - interchange) {
+            throw new IllegalStateException(String.format(
+                    "Resumo VSS-110 não confere com os TC 50: VSS %d vendas / bruto %d / intercâmbio %d / líquido %d; "
+                            + "TC 50 %d / %d / %d / %d (centavos)",
+                    vssCount, vssGross, vssInterchange, vssNet, count, gross, interchange, gross - interchange));
+        }
     }
 }

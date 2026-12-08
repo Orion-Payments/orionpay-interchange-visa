@@ -17,6 +17,15 @@ public class BaseIIProperties {
      */
     private String acquirerId = "DEFAULT_ACQUIRER";
 
+    /** BIN da adquirente no Base II (cabeçalho, trailers e ARN). Simulado até o credenciamento na Visa. */
+    private String acquirerBin = "498765";
+
+    /** Business ID da adquirente (TC 05 TCR 0, posições 50-57). */
+    private String businessId = "10000001";
+
+    /** MCC usado enquanto a OrionPay não guarda MCC por lojista (TC 05 TCR 0, posições 133-136). */
+    private String defaultMcc = "5999";
+
     /**
      * The directory where the generated Base II files will be stored.
      */
@@ -46,6 +55,30 @@ public class BaseIIProperties {
 
     public void setAcquirerId(String acquirerId) {
         this.acquirerId = acquirerId;
+    }
+
+    public String getAcquirerBin() {
+        return acquirerBin;
+    }
+
+    public void setAcquirerBin(String acquirerBin) {
+        this.acquirerBin = acquirerBin;
+    }
+
+    public String getBusinessId() {
+        return businessId;
+    }
+
+    public void setBusinessId(String businessId) {
+        this.businessId = businessId;
+    }
+
+    public String getDefaultMcc() {
+        return defaultMcc;
+    }
+
+    public void setDefaultMcc(String defaultMcc) {
+        this.defaultMcc = defaultMcc;
     }
 
     public String getOutputDirectory() {

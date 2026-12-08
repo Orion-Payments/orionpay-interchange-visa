@@ -38,7 +38,12 @@ public class OutgoingReaderConfig {
                             rs.getString("card_last_four"),
                             rs.getString("product_type"),
                             rs.getInt("installments"),
-                            createdAt == null ? null : createdAt.toLocalDateTime());
+                            createdAt == null ? null : createdAt.toLocalDateTime(),
+                            rs.getString("source_entry_mode"),
+                            rs.getString("merchant_name"),
+                            rs.getString("merchant_city"),
+                            rs.getString("merchant_state"),
+                            rs.getString("merchant_zip"));
                 })
                 .pageSize(1000)
                 .saveState(false)
@@ -52,7 +57,15 @@ public class OutgoingReaderConfig {
                 SELECT t.id, t.amount, COALESCE(t.authorization_code, t.auth_code) AS authorization_code, t.rrn,
                        t.card_bin, t.card_last_four, t.product_type, t.created_at,
                        COALESCE((SELECT max(s.total_installments) FROM ops.settlement_entry s WHERE s.transaction_id = t.id), 1)
-                           AS installments""");
+                           AS installments,
+                       t.source_entry_mode,
+                       (SELECT m.legal_name FROM core.merchant m WHERE m.id = t.merchant_id) AS merchant_name,
+                       (SELECT a.city FROM core.merchant_address a WHERE a.merchant_id = t.merchant_id
+                         ORDER BY a.is_main_address DESC NULLS LAST LIMIT 1) AS merchant_city,
+                       (SELECT a.state FROM core.merchant_address a WHERE a.merchant_id = t.merchant_id
+                         ORDER BY a.is_main_address DESC NULLS LAST LIMIT 1) AS merchant_state,
+                       (SELECT a.zip_code FROM core.merchant_address a WHERE a.merchant_id = t.merchant_id
+                         ORDER BY a.is_main_address DESC NULLS LAST LIMIT 1) AS merchant_zip""");
         provider.setFromClause("FROM core.transaction t");
         provider.setWhereClause("""
                 WHERE t.status = 'APPROVED'

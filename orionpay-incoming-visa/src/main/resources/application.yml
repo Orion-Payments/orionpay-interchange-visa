@@ -45,6 +45,9 @@ orionpay:
     visa:
       baseii:
         acquirer-id: ${VISA_ACQUIRER_ID:ORIONPAY01}
+        acquirer-bin: ${VISA_ACQUIRER_BIN:498765} # BIN da adquirente no Base II (simulado até o credenciamento)
+        business-id: ${VISA_BUSINESS_ID:10000001}
+        default-mcc: ${VISA_DEFAULT_MCC:5999} # sem MCC por lojista ainda
         output-directory: ${VISA_OUTBOX_DIR:outbox} # compensação gerada (layout: gateway-visa/tools/base2/LAYOUT.md)
       clearing:
         cron: ${VISA_CLEARING_CRON:0 0 22 * * *} # corte do dia; "-" desliga (FIN-14)

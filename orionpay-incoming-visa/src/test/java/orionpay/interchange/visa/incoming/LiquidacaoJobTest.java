@@ -25,14 +25,15 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * FIN-15 (ADR 0004 do merchant-service): a liquidação da Visa (TC 50, layout em gateway-visa/tools/base2/LAYOUT.md)
- * casa com a venda real de core.transaction por RRN + código de autorização. Valor igual: MATCHED com o id da venda;
- * valor diferente ou liquidação repetida: DISPUTED; RRN desconhecido: UNMATCHED_VISA. Arquivo com trailer que não
- * confere não concilia nada.
+ * FIN-15 (ADR 0004 do merchant-service): a liquidação da Visa (layout Base II em gateway-visa/tools/base2/LAYOUT.md:
+ * TC 50 por venda, TC 46 VSS-110 com o líquido do dia) casa com a venda real pelo ARN que a OrionPay mandou na
+ * compensação (visa_clearing_sent). Valor igual: MATCHED com o id da venda; valor diferente ou liquidação repetida:
+ * DISPUTED; ARN desconhecido: UNMATCHED_VISA. Trailer ou resumo VSS-110 que não confere não concilia nada.
  */
 class LiquidacaoJobTest extends InterchangePostgresTest {
 
     private static final LocalDate DIA = LocalDate.of(2026, 12, 5);
+    private static final String ARN_DESCONHECIDO = "24987656339900000000017";
 
     @Autowired private JobLauncher jobLauncher;
     @Autowired @Qualifier("visaSettlementJob") private Job liquidacao;
@@ -42,24 +43,25 @@ class LiquidacaoJobTest extends InterchangePostgresTest {
     void limpar() {
         jdbc.execute("""
                 TRUNCATE visa_interchange.visa_reconciliation_history, visa_interchange.visa_settlement_master,
-                         visa_interchange.visa_file_control, visa_interchange.audit_log_base, core.transaction CASCADE""");
+                         visa_interchange.visa_file_control, visa_interchange.audit_log_base,
+                         visa_interchange.visa_clearing_sent, core.transaction CASCADE""");
     }
 
     @Test
-    void conciliaCadaLiquidacaoComAVendaReal() throws Exception {
-        UUID casa = venda("120513000001", "A1B2C3", "150.50");
-        UUID divergente = venda("120513000002", "D4E5F6", "10.00");
+    void conciliaCadaLiquidacaoComAVendaRealPeloArn() throws Exception {
+        UUID casa = venda("120513000001", "A1B2C3", "150.50", arn(1));
+        UUID divergente = venda("120513000002", "D4E5F6", "10.00", arn(2));
 
         Path arquivo = arquivo("visa_settlement_20261205_a.txt", List.of(
-                tc50("120513000001", "A1B2C3", 15050, 181),
-                tc50("120513000002", "D4E5F6", 1100, 13),     // Visa liquidou R$ 11,00; a venda foi de R$ 10,00
-                tc50("900000000001", "Z9Z9Z9", 5000, 60),     // venda que a OrionPay não conhece
-                tc50("120513000001", "A1B2C3", 15050, 181))); // a mesma venda liquidada de novo
+                tc50(arn(1), "A1B2C3", 15050, 181),
+                tc50(arn(2), "D4E5F6", 1100, 13),          // Visa liquidou R$ 11,00; a venda foi de R$ 10,00
+                tc50(ARN_DESCONHECIDO, "Z9Z9Z9", 5000, 60), // venda que a OrionPay não mandou
+                tc50(arn(1), "A1B2C3", 15050, 181)));      // a mesma venda liquidada de novo
 
         assertThat(rodar(arquivo).getStatus()).isEqualTo(BatchStatus.COMPLETED);
 
         List<Map<String, Object>> linhas = jdbc.queryForList("""
-                SELECT rrn_number, transaction_id_orionpay, reconciliation_status, amount_gross, amount_interchange,
+                SELECT rrn_number, arn, transaction_id_orionpay, reconciliation_status, amount_gross, amount_interchange,
                        settlement_date, date_transaction, auth_code
                   FROM visa_interchange.visa_settlement_master ORDER BY id""");
         assertThat(linhas).hasSize(4);
@@ -67,6 +69,8 @@ class LiquidacaoJobTest extends InterchangePostgresTest {
         Map<String, Object> primeira = linhas.get(0);
         assertThat(primeira.get("reconciliation_status")).isEqualTo("MATCHED");
         assertThat(primeira.get("transaction_id_orionpay")).isEqualTo(casa.toString());
+        assertThat(primeira.get("arn")).isEqualTo(arn(1));
+        assertThat(primeira.get("rrn_number")).isEqualTo("120513000001"); // vem da compensação, pelo ARN
         assertThat((BigDecimal) primeira.get("amount_gross")).isEqualByComparingTo("150.50");
         assertThat((BigDecimal) primeira.get("amount_interchange")).isEqualByComparingTo("1.81");
         assertThat(primeira.get("settlement_date").toString()).isEqualTo("2026-12-06");
@@ -94,8 +98,8 @@ class LiquidacaoJobTest extends InterchangePostgresTest {
 
     @Test
     void mesmoArquivoProcessadoDuasVezesNaoDuplicaALiquidacao() throws Exception {
-        venda("120513000010", "P7Q8R9", "99.90");
-        Path arquivo = arquivo("visa_settlement_20261205_b.txt", List.of(tc50("120513000010", "P7Q8R9", 9990, 120)));
+        venda("120513000010", "P7Q8R9", "99.90", arn(10));
+        Path arquivo = arquivo("visa_settlement_20261205_b.txt", List.of(tc50(arn(10), "P7Q8R9", 9990, 120)));
 
         rodar(arquivo);
         JobExecution segunda = rodar(arquivo);
@@ -107,34 +111,72 @@ class LiquidacaoJobTest extends InterchangePostgresTest {
 
     @Test
     void trailerQueNaoConfereNaoConciliaNada() throws Exception {
-        venda("120513000020", "S1T2U3", "50.00");
-        List<String> linhas = new ArrayList<>(List.of(cabecalho(), tc50("120513000020", "S1T2U3", 5000, 60)));
-        linhas.add(trailer(9999, 2)); // trailer diz 2 liquidações / R$ 99,99; o arquivo tem 1 / R$ 50,00
+        venda("120513000020", "S1T2U3", "50.00", arn(20));
+        List<String> detalhes = List.of(tc50(arn(20), "S1T2U3", 5000, 60));
+        List<String> linhas = new ArrayList<>();
+        linhas.add(cabecalho());
+        linhas.addAll(detalhes);
+        linhas.add(vss110(1, 5000, 60));
+        linhas.add(trailer(9999, 2, 3)); // trailer diz 2 liquidações / R$ 99,99; o arquivo tem 1 / R$ 50,00
         Path arquivo = INBOX.getParent().resolve("visa_settlement_20261205_c.txt");
         Files.write(arquivo, linhas);
 
         assertThat(rodar(arquivo).getStatus()).isEqualTo(BatchStatus.FAILED);
-
-        assertThat(jdbc.queryForObject("""
-                SELECT count(*) FROM visa_interchange.visa_settlement_master WHERE reconciliation_status = 'MATCHED'""",
-                Integer.class)).isZero();
-        assertThat(jdbc.queryForObject("SELECT status_name FROM visa_interchange.visa_file_control", String.class))
-                .isIn("FAILED_INTEGRITY", "FAILED");
+        assertThat(nadaConciliado()).isTrue();
     }
 
-    // ---------------------------------------------------------------- layout TC 50 (LAYOUT.md)
+    @Test
+    void resumoVss110QueNaoConfereComAsVendasNaoConciliaNada() throws Exception {
+        venda("120513000030", "V1W2X3", "50.00", arn(30));
+        List<String> linhas = new ArrayList<>();
+        linhas.add(cabecalho());
+        linhas.add(tc50(arn(30), "V1W2X3", 5000, 60));
+        linhas.add(vss110(1, 5000, 10)); // VSS-110 diz intercâmbio de R$ 0,10 (líquido R$ 49,90); o TC 50 diz R$ 0,60
+        linhas.add(trailer(5000, 1, 2));
+        Path arquivo = INBOX.getParent().resolve("visa_settlement_20261205_d.txt");
+        Files.write(arquivo, linhas);
+
+        assertThat(rodar(arquivo).getStatus()).isEqualTo(BatchStatus.FAILED);
+        assertThat(nadaConciliado()).isTrue();
+    }
+
+    // ---------------------------------------------------------------- layout (LAYOUT.md)
+
+    /** ARN válido: '2' + BIN 498765 + YDDD 6339 + sequência + Luhn. */
+    private static String arn(long sequencia) {
+        String base = "2" + "498765" + "6339" + String.format("%011d", sequencia);
+        return base + luhn(base);
+    }
+
+    private static String luhn(String numero) {
+        int soma = 0;
+        for (int i = 0; i < numero.length(); i++) {
+            int d = numero.charAt(numero.length() - 1 - i) - '0';
+            if (i % 2 == 0) {
+                d *= 2;
+                if (d > 9) d -= 9;
+            }
+            soma += d;
+        }
+        return String.valueOf((10 - soma % 10) % 10);
+    }
 
     private static String cabecalho() {
-        return linha("90" + " ".repeat(8) + "400000" + " ".repeat(3) + "20261205");
+        return linha("90" + "400000" + "26339");
     }
 
-    private static String tc50(String rrn, String autorizacao, long brutoCentavos, long intercambioCentavos) {
-        return linha("50" + "435087" + "2776" + " ".repeat(18) + num(brutoCentavos, 12) + num(intercambioCentavos, 12)
-                + autorizacao + rrn + "  " + "20261206" + "20261205" + "1" + "0000");
+    private static String tc50(String arn, String autorizacao, long brutoCentavos, long intercambioCentavos) {
+        return linha("50" + "0" + "0" + "4350870000002776" + arn + num(brutoCentavos, 12) + "986"
+                + num(intercambioCentavos, 12) + autorizacao + "1205" + "20261206" + "1" + "00");
     }
 
-    private static String trailer(long totalCentavos, long quantidade) {
-        return linha("92" + " ".repeat(42) + num(totalCentavos, 12) + num(quantidade, 8));
+    private static String vss110(long quantidade, long brutoCentavos, long intercambioCentavos) {
+        return linha("46" + "0" + "0" + "498765" + "VSS-110" + "20261206" + "986" + num(quantidade, 9)
+                + num(brutoCentavos, 15) + num(intercambioCentavos, 15) + num(brutoCentavos - intercambioCentavos, 15) + "C");
+    }
+
+    private static String trailer(long totalCentavos, long quantidade, long registros) {
+        return linha("92" + "400000" + "26339" + num(totalCentavos, 15) + num(quantidade, 12) + "000001" + num(registros, 12));
     }
 
     private static String num(long v, int tamanho) {
@@ -146,17 +188,20 @@ class LiquidacaoJobTest extends InterchangePostgresTest {
     }
 
     private Path arquivo(String nome, List<String> detalhes) throws Exception {
-        long total = detalhes.stream().mapToLong(l -> Long.parseLong(l.substring(30, 42))).sum();
+        long bruto = detalhes.stream().mapToLong(l -> Long.parseLong(l.substring(43, 55))).sum();
+        long intercambio = detalhes.stream().mapToLong(l -> Long.parseLong(l.substring(58, 70))).sum();
         List<String> linhas = new ArrayList<>();
         linhas.add(cabecalho());
         linhas.addAll(detalhes);
-        linhas.add(trailer(total, detalhes.size()));
+        linhas.add(vss110(detalhes.size(), bruto, intercambio));
+        linhas.add(trailer(bruto, detalhes.size(), detalhes.size() + 1));
         Path arquivo = INBOX.getParent().resolve(nome); // fora da pasta observada pelo Camel: o teste dispara o job
         Files.write(arquivo, linhas);
         return arquivo;
     }
 
-    private UUID venda(String rrn, String autorizacao, String valor) {
+    /** Venda aprovada que foi na compensação com o ARN informado. */
+    private UUID venda(String rrn, String autorizacao, String valor, String arn) {
         UUID id = UUID.randomUUID();
         jdbc.update("""
                 INSERT INTO core.transaction (id, amount, auth_code, authorization_code, rrn, card_bin, card_brand, card_last_four,
@@ -164,7 +209,19 @@ class LiquidacaoJobTest extends InterchangePostgresTest {
                 VALUES (?, ?, ?, ?, ?, '435087', 'VISA', '2776', 'CREDIT_A_VISTA', 'APPROVED', ?, ?)""",
                 id, new BigDecimal(valor), autorizacao, autorizacao, rrn, UUID.randomUUID(),
                 Timestamp.valueOf(LocalDateTime.of(DIA, java.time.LocalTime.NOON)));
+        jdbc.update("""
+                INSERT INTO visa_interchange.visa_clearing_sent (transaction_id, file_name, rrn, auth_code, amount, arn)
+                VALUES (?, 'visa_clearing_20261205_220000000.txt', ?, ?, ?, ?)""",
+                id, rrn, autorizacao, new BigDecimal(valor), arn);
         return id;
+    }
+
+    private boolean nadaConciliado() {
+        return jdbc.queryForObject("""
+                SELECT count(*) FROM visa_interchange.visa_settlement_master WHERE reconciliation_status = 'MATCHED'""",
+                Integer.class) == 0
+                && List.of("FAILED_INTEGRITY", "FAILED").contains(
+                jdbc.queryForObject("SELECT status_name FROM visa_interchange.visa_file_control", String.class));
     }
 
     private JobExecution rodar(Path arquivo) throws Exception {

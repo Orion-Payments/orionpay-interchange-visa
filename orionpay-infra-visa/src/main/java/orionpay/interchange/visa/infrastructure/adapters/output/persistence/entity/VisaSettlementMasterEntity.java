@@ -57,6 +57,9 @@ public class VisaSettlementMasterEntity {
     @Column(name = "rrn_number", length = 12)
     private String rrnNumber;
 
+    @Column(name = "arn", length = 23)
+    private String arn;
+
     @Column(name = "audit_uuid", nullable = false, length = 36)
     private String auditUuid;
 
