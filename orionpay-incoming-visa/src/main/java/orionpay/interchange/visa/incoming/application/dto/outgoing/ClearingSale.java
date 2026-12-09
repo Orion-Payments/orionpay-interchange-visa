@@ -10,6 +10,7 @@ import java.util.UUID;
  *
  * @param terminalId       terminal como foi na autorização (DE 41: as 8 primeiras posições do serial)
  * @param merchantDocument CNPJ do lojista (Card Acceptor ID do TCR 1 e Merchant Tax ID do TCR 2 BRA)
+ * @param merchantMcc      MCC do cadastro do lojista (DB-19); nulo em lojista antigo, que usa o padrão
  */
 public record ClearingSale(
         UUID id,
@@ -27,5 +28,6 @@ public record ClearingSale(
         String merchantState,
         String merchantZip,
         String terminalId,
-        String merchantDocument) {
+        String merchantDocument,
+        String merchantMcc) {
 }

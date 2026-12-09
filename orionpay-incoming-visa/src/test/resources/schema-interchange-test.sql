@@ -1347,7 +1347,8 @@ CREATE TABLE core.transaction (
 CREATE TABLE core.merchant (
     id uuid PRIMARY KEY,
     legal_name varchar(255),
-    document varchar(20)
+    document varchar(20),
+    mcc varchar(4)
 );
 
 CREATE TABLE core.merchant_address (

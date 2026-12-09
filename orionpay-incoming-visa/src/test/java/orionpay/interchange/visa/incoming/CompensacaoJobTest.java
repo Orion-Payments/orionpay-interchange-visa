@@ -45,7 +45,7 @@ class CompensacaoJobTest extends InterchangePostgresTest {
             for (Path p : arquivos.toList()) Files.delete(p);
         }
         lojista = UUID.randomUUID();
-        jdbc.update("INSERT INTO core.merchant (id, legal_name, document) VALUES (?, 'Atacado Orion LTDA', '12.345.678/0001-95')", lojista);
+        jdbc.update("INSERT INTO core.merchant (id, legal_name, document, mcc) VALUES (?, 'Atacado Orion LTDA', '12.345.678/0001-95', '5812')", lojista);
         jdbc.update("INSERT INTO core.merchant_address (id, merchant_id, city, state, zip_code, is_main_address) VALUES (?, ?, 'São Paulo', 'SP', '01310100', true)",
                 UUID.randomUUID(), lojista);
     }
@@ -89,7 +89,7 @@ class CompensacaoJobTest extends InterchangePostgresTest {
         assertThat(tcr0.substring(91, 116).trim()).isEqualTo("ATACADO ORION LTDA");
         assertThat(tcr0.substring(116, 129).trim()).isEqualTo("SAO PAULO");  // sem acento: o arquivo é ASCII
         assertThat(tcr0.substring(129, 132)).isEqualTo("BR ");
-        assertThat(tcr0.substring(132, 136)).isEqualTo("5411");             // MCC
+        assertThat(tcr0.substring(132, 136)).isEqualTo("5812");             // MCC do cadastro do lojista (DB-19)
         assertThat(tcr0.substring(136, 141)).isEqualTo("01310");
         assertThat(tcr0.substring(141, 144)).isEqualTo("SP ");
         assertThat(tcr0.charAt(146)).isEqualTo('1');                        // uso
