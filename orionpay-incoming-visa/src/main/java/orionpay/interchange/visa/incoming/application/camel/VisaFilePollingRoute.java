@@ -24,6 +24,7 @@ public class VisaFilePollingRoute extends RouteBuilder {
 
     private final JobLauncher jobLauncher;
     private final Job visaSettlementJob;
+    private final orionpay.interchange.visa.incoming.application.ammf.AmmfRegistrationService ammf;
 
     // Configurações de diretórios (Num cenário real, poderiam vir do application.yml)
     @Value("${visa.sftp.local-dir:file:data/inbox}")
@@ -56,6 +57,12 @@ public class VisaFilePollingRoute extends RouteBuilder {
                     // O arquivo físico que o Camel acabou de mover para a pasta .processing
                     File processedFile = exchange.getIn().getBody(File.class);
                     String absolutePath = processedFile.getAbsolutePath();
+
+                    // Retorno do cadastro de lojistas (AMMF, ID/RJ): não é liquidação
+                    if (processedFile.getName().startsWith("visa_ammf_return_")) {
+                        ammf.processReturn(processedFile.toPath());
+                        return;
+                    }
 
                     log.info("Acionando o Job Spring Batch para o arquivo: {}", absolutePath);
 
